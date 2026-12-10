@@ -365,6 +365,12 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
   const remote = (await remoteExists(options.repo, remoteName)) ? remoteName : '';
 
   const perform = async (): Promise<string> => {
+    // Captured so the own-merge acceptance below (T4.3.28) can tell "the
+    // redo" — a merge this call made locally whose push failed — apart from
+    // a merge the remote already carries, where accepting it here would
+    // claim a merge that is not this call's to claim (the criterion: accept
+    // its own merge "only when the remote lacks it, which is the redo").
+    let remoteHead = '';
     if (remote !== '') {
       // Nothing here fetches or fast-forwards the local trunk on its own
       // (worktree.ts branches from whatever `into` already is), so once
@@ -380,6 +386,7 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
       // the remote trunk and fast-forward the local one onto it.
       try {
         await git(options.repo, ['fetch', remote, into]);
+        remoteHead = await git(options.repo, ['rev-parse', 'FETCH_HEAD']);
       } catch (cause) {
         throw new MergeError(
           `fetching '${remote}' to check '${into}' is caught up failed: ` +
@@ -426,8 +433,26 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
     const head = await git(options.repo, ['rev-parse', 'HEAD']);
     let commit: string;
     if (await isAncestor(options.repo, tip, head)) {
-      if (await isOwnMerge(options.repo, head, tip, options.request.taskId)) {
+      const own = await isOwnMerge(options.repo, head, tip, options.request.taskId);
+      // Accepting `head` as this call's own merge is only right for the
+      // redo — a merge this call made locally whose push then failed — and
+      // the criterion names that case precisely as "only when the remote
+      // lacks it". `remoteHead` is what the catch-up fetch above just read
+      // from `${remote}/${into}`; if it already carries `head`, whatever is
+      // reaching this call did not fail to push (or something else already
+      // finished what it started), and accepting it here would claim a push
+      // this call never made.
+      const remoteAlreadyHasIt =
+        own && remote !== '' && (await isAncestor(options.repo, head, remoteHead));
+      if (own && !remoteAlreadyHasIt) {
         commit = head;
+      } else if (remoteAlreadyHasIt) {
+        throw new MergeError(
+          `'${options.branch}' (${tip}) is already merged into '${into}' as ${head}, ` +
+            `and '${remote}/${into}' already carries ${head} too, so this is not an ` +
+            `unpushed merge this call can redo. Record it instead: \`mpgm record-merge ` +
+            `${options.request.taskId} --commit ${head} --by <who>\`.`,
+        );
       } else {
         // Not this call's merge. `head`'s own second parent, when it has
         // one, says which of two things happened: it already carries `tip`
@@ -469,7 +494,11 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
           '--no-edit',
           '-m',
           message,
-          options.branch,
+          // Merge the sha read at line 354, not `options.branch` (a moving
+          // ref): a commit landing on the branch between that read and here
+          // would otherwise be merged and recorded with nobody — no review,
+          // no `decideMerge` gate — ever having decided on it (T4.3.28).
+          tip,
         ]);
       } catch (cause) {
         // Leave the trunk as it was. A half-merged working tree is worse than
@@ -495,7 +524,41 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
         }
         throw new MergeError(detail, { cause });
       }
-      commit = await git(options.repo, ['rev-parse', 'HEAD']);
+      // Judge the merge by what it produced, not by what `isAncestor` guessed
+      // beforehand (T4.3.28, CONV-4): `isAncestor` reports every git failure
+      // — a bad object, a lock, the out-of-memory failures this host's own
+      // git produces under load — as "not an ancestor", which sends execution
+      // into this branch even when `tip` is in fact already contained. In
+      // that case `git merge --no-ff` above answers "Already up to date",
+      // exits 0, and makes no commit at all; recording `rev-parse HEAD`
+      // unconditionally, as before, would claim that stale HEAD — possibly
+      // another task's merge — as this call's own. So check what actually
+      // happened: HEAD must have moved off the commit read before the merge
+      // ran, and the new HEAD's second parent must be `tip` — the only shape
+      // a `--no-ff` merge of `tip` can take if it made a commit at all. Either
+      // failing means no merge was made here, so this refuses rather than
+      // guess (CONV-4) instead of returning a commit nobody made.
+      const after = await git(options.repo, ['rev-parse', 'HEAD']);
+      const secondParent = await git(options.repo, ['rev-parse', `${after}^2`]).catch(
+        () => '',
+      );
+      if (after === head || secondParent !== tip) {
+        const unchanged = after === head ? ' (unchanged)' : '';
+        const wrongParent =
+          secondParent !== tip && secondParent !== ''
+            ? `, whose second parent is ${secondParent}, not '${tip}'`
+            : '';
+        throw new MergeError(
+          `merge --no-ff of '${tip}' into '${into}' exited without making the merge ` +
+            `commit this call expected: HEAD is ${after}${unchanged}${wrongParent}. ` +
+            `Recording it as this task's merge would claim a commit this call did not ` +
+            `make; find what actually landed at '${into}' and record it with ` +
+            `\`mpgm record-merge ${options.request.taskId} --commit <sha> --by <who>\` ` +
+            `if it is in fact '${options.branch}''s merge, or retry once '${into}' is ` +
+            `clean.`,
+        );
+      }
+      commit = after;
     }
 
     if (remote !== '') {
