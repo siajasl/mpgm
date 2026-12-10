@@ -101,6 +101,19 @@ function newRepo(): string {
   return dir;
 }
 
+/**
+ * A real commit on the task's own branch, so a scripted session's claimed
+ * `ref` names a commit `mergeChange` can actually merge rather than one the
+ * trunk already contains (T4.3.28).
+ */
+async function commitOnBranch(repo: string, taskId: string): Promise<string> {
+  const worktree = await new WorktreeManager({ repo }).acquire(taskId);
+  writeFileSync(join(worktree.path, 'feature.txt'), 'the work this task does\n');
+  git(worktree.path, ['add', '--all']);
+  git(worktree.path, ['commit', '-m', 'the change this task is about']);
+  return git(worktree.path, ['rev-parse', 'HEAD']);
+}
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -299,7 +312,7 @@ describe('a ref the implementing session reported, not read from the worktree (T
     // The test this has always passed — pinned so a fix to the above cannot
     // start refusing the ordinary case instead.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,

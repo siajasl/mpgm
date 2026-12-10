@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -243,6 +243,19 @@ describe('a review that never approves (NFR-1)', () => {
     git(dir, ['add', '--all']);
     git(dir, ['commit', '-m', 'initial']);
     return dir;
+  }
+
+  /**
+   * A real commit on the task's own branch, so a scripted session's claimed
+   * `ref` names a commit `mergeChange` can actually merge rather than one
+   * the trunk already contains (T4.3.28).
+   */
+  async function commitOnBranch(repo: string, taskId: string): Promise<string> {
+    const worktree = await new WorktreeManager({ repo }).acquire(taskId);
+    writeFileSync(join(worktree.path, 'feature.txt'), 'the work this task does\n');
+    git(worktree.path, ['add', '--all']);
+    git(worktree.path, ['commit', '-m', 'the change this task is about']);
+    return git(worktree.path, ['rev-parse', 'HEAD']);
   }
 
   afterEach(() => {
@@ -645,7 +658,7 @@ describe('a review that never approves (NFR-1)', () => {
     // shown and so could never have declared. A unit test of
     // `earnsAnotherRound` cannot see whether the loop acts on it.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const change = {
       ref: head,
       summary: 'done',
@@ -736,7 +749,7 @@ describe('a review that never approves (NFR-1)', () => {
     // The declaration is the only thing the gate is waiting for, so ask for it
     // while there is still budget rather than at the cap.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const change = {
       ref: head,
       summary: 'done',
@@ -804,7 +817,7 @@ describe('a review that never approves (NFR-1)', () => {
     // deliberately not told what was declared. A fix is indistinguishable from
     // silence from here, so the loop must not try to tell them apart.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const change = {
       ref: head,
       summary: 'done',
@@ -1009,7 +1022,7 @@ describe('a review that never approves (NFR-1)', () => {
     // mentioned yet — twelve sessions and $29.52 over a signature the author
     // was never in a position to give.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const change = {
       ref: head,
       summary: 'done',
@@ -1944,7 +1957,7 @@ describe('a review that never approves (NFR-1)', () => {
     // session is the only `TaskDispatched` the implementer role gets, and it
     // has to be the role's own model.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,
@@ -2119,7 +2132,7 @@ describe('a review that never approves (NFR-1)', () => {
     // own log the difference is 30 tasks of 38 above the line against 13 —
     // the difference between guarding the escalated round and retiring it.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const implementerRole = RoleRegistry.fromDirectory(
       join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'roles'),
     ).get('implementer');
@@ -2338,7 +2351,7 @@ describe('a review that never approves (NFR-1)', () => {
     // enough ($2, so 8x is $16 against the implementer's $8) that the guard
     // would certainly fire if it applied.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const implementerRole = RoleRegistry.fromDirectory(
       join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'roles'),
     ).get('implementer');
@@ -2436,7 +2449,7 @@ describe('a review that never approves (NFR-1)', () => {
     // certainly be refused — so this either merges clean or blocks on
     // `BudgetExceeded{kind: 'escalation'}`, and only the first is right.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const implementerRole = RoleRegistry.fromDirectory(
       join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'roles'),
     ).get('implementer');
@@ -3099,7 +3112,7 @@ describe('a review that never approves (NFR-1)', () => {
     // matched nothing, and told the author nothing. A unit test of
     // `reconcileRef` cannot see which ref the loop writes down.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,
@@ -3307,7 +3320,7 @@ describe('a review that never approves (NFR-1)', () => {
     // gone unless it types it again — which is a formality with no information
     // in it.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const change = {
       ref: head,
       summary: 'done',
@@ -3378,7 +3391,7 @@ describe('a review that never approves (NFR-1)', () => {
 
   it('carries a declaration by its convention, however either round worded it', async () => {
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const change = {
       ref: head,
       summary: 'done',
@@ -3701,7 +3714,7 @@ describe('a review that never approves (NFR-1)', () => {
         // must not have to pay for twice.
         const repo = newRepo();
         const worktrees = new WorktreeManager({ repo });
-        const head = git(repo, ['rev-parse', 'HEAD']);
+        const head = await commitOnBranch(repo, 'T1');
         const change = {
           ref: head,
           summary: 'done',
@@ -4844,5 +4857,79 @@ describe('a review that never approves (NFR-1)', () => {
         log.close();
       }
     });
+
+    // T4.3.28: the merge-only retry's own containment check used to stop at
+    // "the trunk already has it" and send an operator to `mpgm record-merge`
+    // — which has nothing to verify a local-only merge against until the
+    // remote can be reached. A push that fails transiently has to be
+    // something a plain re-run can still finish, not a dead end on the
+    // task's last allowed round.
+    it(
+      'redoes a failed push on the merge-only retry once the remote can take it, ' +
+        'with one ChangeMerged',
+      async () => {
+        const { repo, worktrees, log, tip, trunkHead } =
+          await reviewedAndRefusedByTheTrunk();
+
+        try {
+          const remote = mkdtempSync(join(tmpdir(), 'mpgm-rework-remote-'));
+          tempDirs.push(remote);
+          git(remote, ['init', '--bare', '--initial-branch=main']);
+          git(repo, ['remote', 'add', 'origin', remote]);
+          git(repo, ['push', 'origin', 'main']);
+
+          // Readable (so the pre-merge catch-up fetch still succeeds) but not
+          // writable — the same shape as a network failure between the
+          // local merge landing and the push it depends on.
+          chmodSync(remote, 0o555);
+          let second: Awaited<ReturnType<typeof implementTask>>;
+          try {
+            const provider = new ScriptedProvider([]);
+            second = await implementTask({
+              ...baseOptions(repo, provider, log),
+              worktrees,
+              maxReviewAttempts: 1,
+            });
+          } finally {
+            chmodSync(remote, 0o755);
+          }
+
+          expect(second.status).toBe('blocked');
+          expect(second.reason).toContain('pushing');
+          // The merge landed locally — it is not undone by a push failing —
+          // but nothing was recorded for it yet.
+          const localMerge = git(repo, ['rev-parse', 'HEAD']);
+          expect(localMerge).not.toBe(trunkHead);
+          expect(git(repo, ['rev-parse', 'HEAD^2'])).toBe(tip);
+          expect(
+            log.read().filter((event) => event.type === 'ChangeMerged'),
+          ).toHaveLength(0);
+
+          // Re-run once the remote can take the push, with no new session at
+          // all: the merge itself is a no-op the second time around, and
+          // only the push has anything left to do.
+          const after = new ScriptedProvider([]);
+          const third = await implementTask({
+            ...baseOptions(repo, after, log),
+            worktrees,
+            maxReviewAttempts: 1,
+          });
+
+          expect(third.status).toBe('merged');
+          expect(after.requests).toHaveLength(0);
+          expect(third.commit).toBe(localMerge);
+          expect(
+            log.read().filter((event) => event.type === 'ChangeMerged'),
+          ).toHaveLength(1);
+          expect(
+            execFileSync('git', ['--git-dir', remote, 'rev-parse', 'main'], {
+              encoding: 'utf8',
+            }).trim(),
+          ).toBe(localMerge);
+        } finally {
+          log.close();
+        }
+      },
+    );
   });
 });

@@ -365,9 +365,12 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
   const remote = (await remoteExists(options.repo, remoteName)) ? remoteName : '';
 
   const perform = async (): Promise<string> => {
-    // Read before the catch-up below moves the local trunk, so a branch that
-    // only the remote contains can be told apart from one already merged here.
-    const containedBeforeFetch = await isAncestor(options.repo, tip, 'HEAD');
+    // Captured so the own-merge acceptance below (T4.3.28) can tell "the
+    // redo" — a merge this call made locally whose push failed — apart from
+    // a merge the remote already carries, where accepting it here would
+    // claim a merge that is not this call's to claim (the criterion: accept
+    // its own merge "only when the remote lacks it, which is the redo").
+    let remoteHead = '';
     if (remote !== '') {
       // Nothing here fetches or fast-forwards the local trunk on its own
       // (worktree.ts branches from whatever `into` already is), so once
@@ -383,6 +386,7 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
       // the remote trunk and fast-forward the local one onto it.
       try {
         await git(options.repo, ['fetch', remote, into]);
+        remoteHead = await git(options.repo, ['rev-parse', 'FETCH_HEAD']);
       } catch (cause) {
         throw new MergeError(
           `fetching '${remote}' to check '${into}' is caught up failed: ` +
@@ -408,79 +412,154 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
       }
     }
 
-    // A branch the remote trunk already contains, and the local one did not
-    // until the catch-up above, was merged somewhere else and pushed — by
-    // hand, or from GitHub's UI, which is how this repository's trunk
-    // usually advances. `git merge --no-ff` would answer "Already up to
-    // date", exit 0 and make no commit; the `rev-parse HEAD` below would then
-    // record whatever the remote's head is as this task's merge — quite
-    // possibly another task's merge entirely — and `ChangeMerged` would claim
-    // a merge this call never made (T4.3.22, third review). That merge is
-    // what `mpgm record-merge` exists to record (`verifyOperatorMerge`), so
-    // it is refused and named rather than re-recorded (CONV-4).
-    //
-    // Deliberately narrower than "already contained", and so not a complete
-    // answer: containment the local trunk had *before* the fetch keeps its
-    // existing behaviour, which still records a no-op merge as this call's.
-    // That keeps two things working that refusing all containment would
-    // break: the effect journal's redo after a failed push (this call's own
-    // merge, still local, only the push left — `gitMergeContract`), though no
-    // production caller passes a journal today, so that redo is reachable
-    // only from this module's own tests; and branches that never diverged
-    // from the trunk, which only test fixtures rely on. What stays open — a
-    // hand merge already pulled or made locally, a zero-commit branch with a
-    // moved remote — is recorded as its own task rather than closed here.
-    // The loop answers local containment for its merge-only retry itself,
-    // before it gets here (`retryMergeOnly`, `loop.ts`).
-    if (
-      remote !== '' &&
-      !containedBeforeFetch &&
-      (await isAncestor(options.repo, tip, 'HEAD'))
-    ) {
-      throw new MergeError(
-        `'${options.branch}' (${tip}) is already contained in '${remote}/${into}', ` +
-          `merged there by something other than this call, so there is nothing ` +
-          `left to merge. Merging again would make no commit and record whatever ` +
-          `'${into}' points at now as this task's merge. Record the merge that ` +
-          `actually happened instead: \`mpgm record-merge ${options.request.taskId} ` +
-          `--commit <sha> --by <who>\`, where <sha> is the merge commit on '${into}' ` +
-          `that brought ${tip} in.`,
-      );
-    }
-    try {
-      await git(options.repo, [
-        'merge',
-        '--no-ff',
-        '--no-edit',
-        '-m',
-        message,
-        options.branch,
-      ]);
-    } catch (cause) {
-      // Leave the trunk as it was. A half-merged working tree is worse than a
-      // refused merge either way, but *which* error this throws matters: a
-      // real content conflict is a task for an agent, not a state for the
-      // kernel to sit in, and `mergeChange`'s own caller — `implement/loop.ts`
-      // — is the one that can dispatch that agent; this function has no
-      // session runner to hand it to. `MergeConflictError` carries the
-      // conflicted paths so the outer catch below can tell that case apart
-      // from every other reason this merge could fail (a hook, a lock, a
-      // corrupt object) and copy them onto `MergeResult.conflict`, without
-      // this class itself ever crossing the module boundary (T4.3.9,
-      // `conflict.ts`).
-      const files = await git(options.repo, [
-        'diff',
-        '--name-only',
-        '--diff-filter=U',
-      ]).catch(() => '');
-      await git(options.repo, ['merge', '--abort']).catch(() => '');
-      const detail = `merging ${options.branch} into ${into} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
-      if (files !== '') {
-        throw new MergeConflictError(detail, files.split('\n'), { cause });
+    // Decide from what the merge is about to produce, not from what moved
+    // the trunk (T4.3.28). A branch already reachable from `into` — whether
+    // it was contained before this call ever ran, brought in just now by the
+    // catch-up fetch above, or merged by an earlier, only-partially-
+    // successful run of this very call — makes `git merge --no-ff` answer
+    // "Already up to date" and exit 0 without making a commit; recording
+    // `rev-parse HEAD` in that case claims a merge this call never made
+    // (T4.3.22's fix closed only the fetch-introduced shape of that; this
+    // closes the rest). The one already-present commit this call may accept
+    // as its own is a merge it — or an earlier, interrupted attempt at this
+    // same call — actually made: `mergeMessage` is the only thing that
+    // writes `Closes-Task: ${options.request.taskId}` into a commit whose
+    // second parent is `tip`, so that combination is this task's signature
+    // and nothing else's. Accepting it is what lets a merge that landed
+    // locally but failed to push (the push step below) be redone by simply
+    // running this again — the merge itself is a no-op the second time;
+    // only the push has anything left to do (CONV-4: the merge redone, not
+    // lost, and not doubled either).
+    const head = await git(options.repo, ['rev-parse', 'HEAD']);
+    let commit: string;
+    if (await isAncestor(options.repo, tip, head)) {
+      const own = await isOwnMerge(options.repo, head, tip, options.request.taskId);
+      // Accepting `head` as this call's own merge is only right for the
+      // redo — a merge this call made locally whose push then failed — and
+      // the criterion names that case precisely as "only when the remote
+      // lacks it". `remoteHead` is what the catch-up fetch above just read
+      // from `${remote}/${into}`; if it already carries `head`, whatever is
+      // reaching this call did not fail to push (or something else already
+      // finished what it started), and accepting it here would claim a push
+      // this call never made.
+      const remoteAlreadyHasIt =
+        own && remote !== '' && (await isAncestor(options.repo, head, remoteHead));
+      if (own && !remoteAlreadyHasIt) {
+        commit = head;
+      } else if (remoteAlreadyHasIt) {
+        throw new MergeError(
+          `'${options.branch}' (${tip}) is already merged into '${into}' as ${head}, ` +
+            `and '${remote}/${into}' already carries ${head} too, so this is not an ` +
+            `unpushed merge this call can redo. Record it instead: \`mpgm record-merge ` +
+            `${options.request.taskId} --commit ${head} --by <who>\`.`,
+        );
+      } else {
+        // Not this call's merge. `head`'s own second parent, when it has
+        // one, says which of two things happened: it already carries `tip`
+        // as a side branch (merged by hand, or pulled in from a remote
+        // someone else pushed to — M4.3's cases B and D), or it does not,
+        // which means `tip` is merely an ancestor of `head` with no merge of
+        // it in sight — the shape a branch with no commits of its own takes,
+        // since its tip never diverged from `into` to begin with (case A).
+        // Either way, merging again would make no commit and record `head`
+        // — someone else's commit, or an unrelated one — as this task's
+        // merge, so this refuses and names what it found instead of guessing
+        // (CONV-4).
+        const secondParent = await git(options.repo, ['rev-parse', `${head}^2`]).catch(
+          () => '',
+        );
+        throw new MergeError(
+          secondParent === tip
+            ? `'${options.branch}' (${tip}) is already merged into '${into}' as ` +
+                `${head} (its second parent is '${tip}'), but ${head}'s own message ` +
+                `does not close ${options.request.taskId}, so this call did not make ` +
+                `it. Merging again would make no commit and record ${head} as this ` +
+                `task's merge regardless. Record the merge that actually happened ` +
+                `instead: \`mpgm record-merge ${options.request.taskId} --commit ` +
+                `${head} --by <who>\`.`
+            : `'${options.branch}' (${tip}) is already contained in '${into}' ` +
+                `(reachable from ${head}), but ${head} is not a merge of it, so this ` +
+                `call made no commit. If '${options.branch}' added no commits of its ` +
+                `own beyond '${into}', there is nothing to merge; if it was merged ` +
+                `somewhere further back in '${into}''s history, find that commit and ` +
+                `record it instead: \`mpgm record-merge ${options.request.taskId} ` +
+                `--commit <sha> --by <who>\`.`,
+        );
       }
-      throw new MergeError(detail, { cause });
+    } else {
+      try {
+        await git(options.repo, [
+          'merge',
+          '--no-ff',
+          '--no-edit',
+          '-m',
+          message,
+          // Merge the sha read at line 354, not `options.branch` (a moving
+          // ref): a commit landing on the branch between that read and here
+          // would otherwise be merged and recorded with nobody — no review,
+          // no `decideMerge` gate — ever having decided on it (T4.3.28).
+          tip,
+        ]);
+      } catch (cause) {
+        // Leave the trunk as it was. A half-merged working tree is worse than
+        // a refused merge either way, but *which* error this throws matters:
+        // a real content conflict is a task for an agent, not a state for
+        // the kernel to sit in, and `mergeChange`'s own caller —
+        // `implement/loop.ts` — is the one that can dispatch that agent;
+        // this function has no session runner to hand it to.
+        // `MergeConflictError` carries the conflicted paths so the outer
+        // catch below can tell that case apart from every other reason this
+        // merge could fail (a hook, a lock, a corrupt object) and copy them
+        // onto `MergeResult.conflict`, without this class itself ever
+        // crossing the module boundary (T4.3.9, `conflict.ts`).
+        const files = await git(options.repo, [
+          'diff',
+          '--name-only',
+          '--diff-filter=U',
+        ]).catch(() => '');
+        await git(options.repo, ['merge', '--abort']).catch(() => '');
+        const detail = `merging ${options.branch} into ${into} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+        if (files !== '') {
+          throw new MergeConflictError(detail, files.split('\n'), { cause });
+        }
+        throw new MergeError(detail, { cause });
+      }
+      // Judge the merge by what it produced, not by what `isAncestor` guessed
+      // beforehand (T4.3.28, CONV-4): `isAncestor` reports every git failure
+      // — a bad object, a lock, the out-of-memory failures this host's own
+      // git produces under load — as "not an ancestor", which sends execution
+      // into this branch even when `tip` is in fact already contained. In
+      // that case `git merge --no-ff` above answers "Already up to date",
+      // exits 0, and makes no commit at all; recording `rev-parse HEAD`
+      // unconditionally, as before, would claim that stale HEAD — possibly
+      // another task's merge — as this call's own. So check what actually
+      // happened: HEAD must have moved off the commit read before the merge
+      // ran, and the new HEAD's second parent must be `tip` — the only shape
+      // a `--no-ff` merge of `tip` can take if it made a commit at all. Either
+      // failing means no merge was made here, so this refuses rather than
+      // guess (CONV-4) instead of returning a commit nobody made.
+      const after = await git(options.repo, ['rev-parse', 'HEAD']);
+      const secondParent = await git(options.repo, ['rev-parse', `${after}^2`]).catch(
+        () => '',
+      );
+      if (after === head || secondParent !== tip) {
+        const unchanged = after === head ? ' (unchanged)' : '';
+        const wrongParent =
+          secondParent !== tip && secondParent !== ''
+            ? `, whose second parent is ${secondParent}, not '${tip}'`
+            : '';
+        throw new MergeError(
+          `merge --no-ff of '${tip}' into '${into}' exited without making the merge ` +
+            `commit this call expected: HEAD is ${after}${unchanged}${wrongParent}. ` +
+            `Recording it as this task's merge would claim a commit this call did not ` +
+            `make; find what actually landed at '${into}' and record it with ` +
+            `\`mpgm record-merge ${options.request.taskId} --commit <sha> --by <who>\` ` +
+            `if it is in fact '${options.branch}''s merge, or retry once '${into}' is ` +
+            `clean.`,
+        );
+      }
+      commit = after;
     }
-    const commit = await git(options.repo, ['rev-parse', 'HEAD']);
 
     if (remote !== '') {
       try {
@@ -717,6 +796,38 @@ async function isAncestor(
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether `commit` is a merge `mergeChange` could have made for `taskId`:
+ * its second parent is `tip`, and its own message carries the exact
+ * `Closes-Task: <taskId>` trailer `mergeMessage` writes (T4.3.28).
+ *
+ * Checked, not guessed: a loose search for `taskId` anywhere in the message
+ * — the way `messageNames` reads an operator's claim, deliberately loosely,
+ * because GitHub's own merge commits never carry this trailer at all — would
+ * also match a hand merge whose message happens to mention the task, or a
+ * commit that merely references it. The exact trailer is this call's own
+ * signature and nothing else's, which is the whole point of checking for it
+ * rather than for evidence that merely makes the right shape likely.
+ */
+async function isOwnMerge(
+  repo: string,
+  commit: string,
+  tip: string,
+  taskId: string,
+): Promise<boolean> {
+  let secondParent: string;
+  try {
+    secondParent = await git(repo, ['rev-parse', `${commit}^2`]);
+  } catch {
+    return false;
+  }
+  if (secondParent !== tip) {
+    return false;
+  }
+  const message = await git(repo, ['log', '-1', '--format=%B', commit]);
+  return message.split('\n').some((line) => line.trim() === `Closes-Task: ${taskId}`);
 }
 
 /**
