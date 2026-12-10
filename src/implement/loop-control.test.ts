@@ -65,6 +65,22 @@ function newRepo(): string {
   return dir;
 }
 
+/**
+ * A real commit on the task's own branch, so a scripted session's claimed
+ * `ref` names a commit `mergeChange` can actually merge rather than one the
+ * trunk already contains (T4.3.28): `git merge --no-ff` against a tip that
+ * never diverged from the trunk answers "Already up to date" and makes no
+ * commit, which `mergeChange` now refuses rather than recording as a merge
+ * it never made.
+ */
+async function commitOnBranch(repo: string, taskId: string): Promise<string> {
+  const worktree = await new WorktreeManager({ repo }).acquire(taskId);
+  writeFileSync(join(worktree.path, 'feature.txt'), 'the work this task does\n');
+  git(worktree.path, ['add', '--all']);
+  git(worktree.path, ['commit', '-m', 'the change this task is about']);
+  return git(worktree.path, ['rev-parse', 'HEAD']);
+}
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -361,7 +377,7 @@ describe("an operator's control reaches a running task (HIL-3, HIL-5, T4.2.4)", 
 
   it("a redirection naming this task is obeyed by the task's next session", async () => {
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,
@@ -400,7 +416,7 @@ describe("an operator's control reaches a running task (HIL-3, HIL-5, T4.2.4)", 
 
   it('a redirection naming a different task is not obeyed by this one', async () => {
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,
@@ -450,7 +466,7 @@ describe("an operator's control reaches a running task (HIL-3, HIL-5, T4.2.4)", 
       // implement, review (rejects), rework, review again (approves) — and
       // only the first should ever see the note.
       const repo = newRepo();
-      const head = git(repo, ['rev-parse', 'HEAD']);
+      const head = await commitOnBranch(repo, 'T1');
       const provider = new ScriptedProvider([
         scriptedSuccess({
           ref: head,
@@ -533,7 +549,7 @@ describe("an operator's control reaches a running task (HIL-3, HIL-5, T4.2.4)", 
       // either, the note is still there, waiting, for the rework round the
       // review's rejection triggers.
       const repo = newRepo();
-      const head = git(repo, ['rev-parse', 'HEAD']);
+      const head = await commitOnBranch(repo, 'T1');
       const provider = new ScriptedProvider([
         scriptedSuccess({
           ref: head,
@@ -630,7 +646,7 @@ describe("an operator's control reaches a running task (HIL-3, HIL-5, T4.2.4)", 
     // to blocked, redirect it, then call `implementTask` again for the same
     // task and run and show its very first session reads the note.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const log = openLog();
 
     const firstAttempt = new ScriptedProvider([
@@ -878,7 +894,7 @@ describe('an implement-loop session still completes with TaskCompleted (T4.2.7)'
     // and `completedTasks` (`src/plan/apply.ts`) would empty, which stops
     // self-hosting.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,

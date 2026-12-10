@@ -597,6 +597,137 @@ describe('mergeChange', () => {
     ).toBe(localMerge);
   });
 
+  // T4.3.28, independent review of T4.3.22's fixes, case A: a branch with no
+  // commits of its own (the trunk's own tip at the moment it was cut, never
+  // advanced), with the remote moved ahead by something else entirely. The
+  // old containment check only fired when the *fetch* was what introduced
+  // containment; here `tip` was already an ancestor of the local trunk
+  // before this call ever ran — true from the moment the branch was cut,
+  // since it never diverged — so that check never ran and `git merge
+  // --no-ff` answered "Already up to date", recording whatever `into`
+  // pointed at (another task's merge, after the catch-up fetch brought it
+  // in) as this task's own.
+  it('refuses rather than records when the branch has no commits of its own and the remote moved on', async () => {
+    const repo = newRepo();
+    const worktree = await new WorktreeManager({ repo }).acquire('T1');
+    const branch = worktree.branch;
+    const ref = git(worktree.path, ['rev-parse', 'HEAD']);
+
+    const remote = newBareRemote();
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', 'origin', 'main']);
+
+    const external = cloneOf(remote);
+    writeFileSync(join(external, 'unrelated.txt'), 'another task\n');
+    git(external, ['add', '--all']);
+    git(external, ['commit', '-m', 'an unrelated task']);
+    git(external, ['push', 'origin', 'main']);
+    const remoteHead = git(external, ['rev-parse', 'HEAD']);
+
+    const events: EventInput[] = [];
+    const result = await mergeChange({
+      runId: 'run-1',
+      repo,
+      branch,
+      request: request({ ref }),
+      emit: (event) => {
+        events.push(event);
+      },
+    });
+
+    expect(result.merged).toBe(false);
+    expect(result.reason).toContain('already contained');
+    expect(result.reason).toContain('no commits of its own');
+    expect(result.reason).toContain('mpgm record-merge T1');
+    expect(events.filter((event) => event.type === 'ChangeMerged')).toHaveLength(0);
+    // Caught up onto the remote, and nothing of this task's recorded on top.
+    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(remoteHead);
+  });
+
+  // Case B: merged on GitHub (a merge commit whose message is GitHub's own,
+  // never this call's `Closes-Task` trailer) and pulled into the local trunk
+  // by the operator *before* this call ever runs — so even the catch-up
+  // fetch finds nothing new; `tip` was already an ancestor of the local
+  // trunk the instant this call started.
+  it('refuses rather than records a merge already pulled into the local trunk from the remote', async () => {
+    const { repo, branch, ref } = await repoWithBranch();
+    const remote = newBareRemote();
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', 'origin', 'main', branch]);
+
+    const external = cloneOf(remote);
+    git(external, [
+      'merge',
+      '--no-ff',
+      '--no-edit',
+      '-m',
+      `Merge pull request #1 from someone/${branch}`,
+      `origin/${branch}`,
+    ]);
+    git(external, ['push', 'origin', 'main']);
+
+    // The operator's own pull, not this call's catch-up fetch.
+    git(repo, ['pull', 'origin', 'main']);
+    const localHead = git(repo, ['rev-parse', 'HEAD']);
+
+    const events: EventInput[] = [];
+    const result = await mergeChange({
+      runId: 'run-1',
+      repo,
+      branch,
+      request: request({ ref }),
+      emit: (event) => {
+        events.push(event);
+      },
+    });
+
+    expect(result.merged).toBe(false);
+    expect(result.reason).toContain('already merged into');
+    expect(result.reason).toContain(ref);
+    expect(result.reason).toContain('mpgm record-merge T1');
+    expect(events.filter((event) => event.type === 'ChangeMerged')).toHaveLength(0);
+    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(localHead);
+  });
+
+  // Case D: merged locally by hand and never pushed. The old code pushed the
+  // operator's own merge and recorded it as this call's, which is exactly
+  // what T4.2.15's `ChangeMergedByOperator` (via `mpgm record-merge`) exists
+  // to record instead, with who actually made it.
+  it('refuses rather than pushes and records a branch merged locally by hand', async () => {
+    const { repo, branch, ref } = await repoWithBranch();
+    const remote = newBareRemote();
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', 'origin', 'main']);
+
+    git(repo, ['merge', '--no-ff', '--no-edit', '-m', 'merged by hand', branch]);
+    const handMerge = git(repo, ['rev-parse', 'HEAD']);
+
+    const events: EventInput[] = [];
+    const result = await mergeChange({
+      runId: 'run-1',
+      repo,
+      branch,
+      request: request({ ref }),
+      emit: (event) => {
+        events.push(event);
+      },
+    });
+
+    expect(result.merged).toBe(false);
+    expect(result.reason).toContain('already merged into');
+    expect(result.reason).toContain(ref);
+    expect(result.reason).toContain('mpgm record-merge T1');
+    expect(events.filter((event) => event.type === 'ChangeMerged')).toHaveLength(0);
+    // Not pushed: the hand merge stays exactly where the operator left it,
+    // local only.
+    expect(
+      execFileSync('git', ['--git-dir', remote, 'rev-parse', 'main'], {
+        encoding: 'utf8',
+      }).trim(),
+    ).not.toBe(handMerge);
+    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(handMerge);
+  });
+
   // T4.2.12 rework: a plain, unforced `git push` after the local `--no-ff`
   // merge is rejected non-fast-forward the moment `origin/main` has moved by
   // any other route while the kernel wasn't looking — most likely the "Merge

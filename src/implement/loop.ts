@@ -807,38 +807,18 @@ export async function implementTask(options: ImplementOptions): Promise<Implemen
   const retryMergeOnly = async (approved: PriorReview): Promise<ImplementResult> => {
     const tip = worktree.base;
 
-    // A branch the trunk already contains must not be merged a second time.
-    // `git merge --no-ff` answers "Already up to date" and exits 0 when the
-    // tip is reachable from `into`, creating no commit — so `mergeChange`
-    // reports a merge, and this would append a second `ChangeMerged` whose
-    // `commit` is whatever the trunk's head happens to be by then. Since
-    // `mergeChange` fast-forwards the local trunk onto the remote first,
-    // that head can be some other task's merge entirely, which would
-    // overwrite this task's `MergeState` — and its `by` — with a fact
-    // nothing later corrects. The two ways to get here are an operator who
-    // merged the branch by hand and a crash between a merge that landed and
-    // the release that follows it; both want the merge that exists recorded,
-    // not a new one invented, which is exactly what `mpgm record-merge` is
-    // for (`verifyOperatorMerge`, `merge.ts`).
-    //
-    // Answered here against the local `into` only. A branch already
-    // contained only in `origin/<into>` — merged elsewhere and pushed, the
-    // way this project's trunk usually advances — passes this check, and is
-    // refused by `mergeChange` itself instead: its catch-up fetch is what
-    // brings that merge into the local trunk, so it is the one place that
-    // can see it, and it refuses with the same `mpgm record-merge` answer
-    // rather than recording a merge it did not make (`merge.ts`, T4.3.22
-    // third review).
-    const trunkBase = await options.worktrees.mergeBase(task.id, tip, into);
     // A merge this task already has on the log — this run merged it and was
     // run with `cleanUp: false`, so the checkout outlived the merge — is not
     // "someone merged it outside this run", and pointing at `record-merge`
     // there would send an operator to record the same merge a second time
-    // (T4.3.22, third review). Say which merge is already recorded instead.
+    // (T4.3.22, third review). Say which merge is already recorded instead,
+    // before anything else below gets a chance to re-decide it.
+    //
     // Read for this run only, as `mpgm record-merge` also records per run: a
     // task merged under one run and retried under another still gets the
     // record-merge answer below, and recording it there would record it for
     // that run a second time.
+    const trunkBase = await options.worktrees.mergeBase(task.id, tip, into);
     const recorded = fold(options.log.read()).runs[runId]?.tasks[task.id]?.merged ?? null;
     if (trunkBase !== undefined && namesCommit(trunkBase, tip) && recorded !== null) {
       return stop(
@@ -851,28 +831,33 @@ export async function implementTask(options: ImplementOptions): Promise<Implemen
         { ref: tip },
       );
     }
-    if (trunkBase === undefined || namesCommit(trunkBase, tip)) {
+    if (trunkBase === undefined) {
       return stop(
-        trunkBase === undefined
-          ? `${task.id}: cannot tell whether '${worktree.branch}' (${tip}) is already ` +
-              `contained in '${into}' — git could not find a merge base for the two ` +
-              `from the worktree at '${worktree.path}'. Refusing the merge retry rather ` +
-              `than guessing (CONV-4): re-merging a branch the trunk already has writes ` +
-              `a second 'ChangeMerged' naming the wrong commit. Check that '${into}' and ` +
-              `${tip} are both resolvable there; if the merge has in fact already ` +
-              `happened, record it with \`mpgm record-merge ${task.id} --commit <sha> ` +
-              `--by <who>\`.`
-          : `${task.id}: '${worktree.branch}' (${tip}) is already contained in ` +
-              `'${into}', so there is no merge left to retry — someone merged it ` +
-              `outside this run, or this run merged it and stopped before recording ` +
-              `that. Re-merging would append a second 'ChangeMerged' naming whatever ` +
-              `'${into}' points at now, which need not be this task's merge at all. ` +
-              `Record the merge that actually happened instead: \`mpgm record-merge ` +
-              `${task.id} --commit <sha> --by <who>\`, where <sha> is the merge commit ` +
-              `on '${into}' that brought ${tip} in.`,
+        `${task.id}: cannot tell whether '${worktree.branch}' (${tip}) is already ` +
+          `contained in '${into}' — git could not find a merge base for the two ` +
+          `from the worktree at '${worktree.path}'. Refusing the merge retry rather ` +
+          `than guessing (CONV-4): re-merging a branch the trunk already has writes ` +
+          `a second 'ChangeMerged' naming the wrong commit. Check that '${into}' and ` +
+          `${tip} are both resolvable there; if the merge has in fact already ` +
+          `happened, record it with \`mpgm record-merge ${task.id} --commit <sha> ` +
+          `--by <who>\`.`,
         { ref: tip },
       );
     }
+    // Beyond that, this guard no longer decides from local containment alone
+    // (T4.3.28): a branch the local trunk already carries may be exactly
+    // this task's own merge from an earlier, only-partially-successful run
+    // of this same retry — one whose local `--no-ff` landed but whose push
+    // failed, leaving nothing recorded — and that case is precisely the one
+    // a re-run has to be able to redo rather than refuse into `mpgm
+    // record-merge`, which has nothing to verify against until the remote
+    // can be reached. `mergeChange` (`merge.ts`) now tells that case apart
+    // from a merge made some other way — by hand, or already contained only
+    // in `origin/<into>` and brought in by its own catch-up fetch — on
+    // exactly the same evidence (whether the already-present commit is one
+    // only `mergeMessage` could have written for this task), so this falls
+    // through to it rather than refusing here on the strength of
+    // containment alone.
 
     let verdict: MergeVerdict;
     try {

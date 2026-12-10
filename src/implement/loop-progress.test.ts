@@ -55,6 +55,19 @@ function newRepo(): string {
   return dir;
 }
 
+/**
+ * A real commit on the task's own branch, so a scripted session's claimed
+ * `ref` names a commit `mergeChange` can actually merge rather than one the
+ * trunk already contains (T4.3.28).
+ */
+async function commitOnBranch(repo: string, taskId: string): Promise<string> {
+  const worktree = await new WorktreeManager({ repo }).acquire(taskId);
+  writeFileSync(join(worktree.path, 'feature.txt'), 'the work this task does\n');
+  git(worktree.path, ['add', '--all']);
+  git(worktree.path, ['commit', '-m', 'the change this task is about']);
+  return git(worktree.path, ['rev-parse', 'HEAD']);
+}
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -92,7 +105,7 @@ function baseOptions(repo: string, provider: ScriptedProvider, log: EventLog) {
 describe('progress reported as sessions start and finish (OBS-3, NFR-2)', () => {
   it('reports the implement and review sessions of a change that merges first time', async () => {
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,
@@ -168,7 +181,7 @@ describe('progress reported as sessions start and finish (OBS-3, NFR-2)', () => 
     // this is asserted directly rather than only inferred from
     // `computeHarnessOverhead`'s own fixtures.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,
@@ -231,7 +244,7 @@ describe('progress reported as sessions start and finish (OBS-3, NFR-2)', () => 
     // events could not tell a progress report delivered mid-run from one
     // batched at the end.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const provider = new ScriptedProvider([
       scriptedSuccess({
         ref: head,
@@ -283,7 +296,7 @@ describe('progress reported as sessions start and finish (OBS-3, NFR-2)', () => 
     // `repair` and `rework` both dispatch the implementer role — the kind is
     // what tells an operator which stage of the loop is running.
     const repo = newRepo();
-    const head = git(repo, ['rev-parse', 'HEAD']);
+    const head = await commitOnBranch(repo, 'T1');
     const change = {
       ref: head,
       summary: 'done',
