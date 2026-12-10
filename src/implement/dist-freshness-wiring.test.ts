@@ -19,6 +19,22 @@ import { describe, expect, it } from 'vitest';
  * rather than a copy of its logic), so it fails the moment a future script
  * is added unguarded, or an existing guard import is removed, without
  * needing to run that script for real.
+ *
+ * `DIST_IMPORT` (T4.3.31) matches a dynamic `import('../dist/...')` or
+ * `require('../dist/...')` specifier the same way it matches a static
+ * `from '../dist/...'` one — both are just text at this point, so both are
+ * found by the same regex over the same file content. What this still
+ * cannot assert for a dynamic form is the *ordering* check's premise: a
+ * dynamic `import()`/`require()` can sit inside a function, called
+ * conditionally, long after the module's own top-level guard import already
+ * ran — so a dynamic specifier found below the guard import on *this* file
+ * is not necessarily evidence of anything wrong, the way a static one below
+ * it is. No entry point does this today (confirmed by this suite's own
+ * `found at least one dist/-loading entry point` case staying true either
+ * way), so there is nothing yet to special-case; a future dynamic load
+ * would still be *found* by this suite — `distImportingEntryPoints` would
+ * list it — and would still need its own, hand-checked guard, which this
+ * suite's line-ordering assertion does not substitute for.
  */
 
 const ROOT = resolve(import.meta.dirname, '../..');
@@ -51,7 +67,8 @@ function firstMatchingLine(content: string, pattern: RegExp): number | undefined
   return index === -1 ? undefined : index + 1;
 }
 
-const DIST_IMPORT = /from\s+['"][^'"]*\/dist\//;
+const DIST_IMPORT =
+  /(?:from\s+['"][^'"]*\/dist\/|\b(?:import|require)\(\s*['"][^'"]*\/dist\/)/;
 const GUARD_IMPORT = /dist-freshness\.mjs['"]/;
 
 const ENTRY_POINTS = [
@@ -69,6 +86,21 @@ const ENTRY_POINTS = [
 function distImportingEntryPoints(): string[] {
   return ENTRY_POINTS.filter((path) => DIST_IMPORT.test(readFileSync(path, 'utf8')));
 }
+
+describe('DIST_IMPORT also finds a dynamic import()/require() specifier (T4.3.31)', () => {
+  it.each([
+    ["import { x } from '../dist/index.js';", true],
+    ["import('../dist/index.js')", true],
+    ["require('../dist/index.js')", true],
+    ["await import('../dist/index.js')", true],
+    ["import { x } from '../src/index.ts';", false],
+    ["import('../src/index.ts')", false],
+  ])('%s -> %s', (line, expected) => {
+    // Fails against the pre-T4.3.31 pattern (`from\s+['"][^'"]*\/dist\/`
+    // alone), which never matched any of the three dynamic cases here.
+    expect(DIST_IMPORT.test(line)).toBe(expected);
+  });
+});
 
 describe('every dist/-loading entry point carries the freshness guard (T4.3.25)', () => {
   const files = distImportingEntryPoints();
@@ -123,4 +155,46 @@ describe('every dist/-loading entry point carries the freshness guard (T4.3.25)'
         'scripts/write-build-info.mjs, so a build would stop recording what dist/ was built from',
     ).toContain('scripts/write-build-info.mjs');
   });
+
+  it(
+    "package.json's build script invalidates the previous build record " +
+      'before tsc runs, not only writes a new one after (T4.3.31)',
+    () => {
+      const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+        scripts?: Record<string, string>;
+      };
+      const build = pkg.scripts?.build;
+      expect(build, 'package.json has no "build" script to check').toBeDefined();
+      const script = build ?? '';
+      const onItsOwnLine = script.replaceAll('&&', '&&\n');
+      const invalidateLine = firstMatchingLine(
+        onItsOwnLine,
+        /scripts\/invalidate-build-info\.mjs/,
+      );
+      const tscLine = firstMatchingLine(onItsOwnLine, /^\s*tsc\b/);
+
+      // Thrown rather than asserted so the comparison below can rely on
+      // both being numbers without a forbidden non-null assertion — the
+      // same reasoning the ordering case above gives for its own guard/dist
+      // line numbers.
+      if (invalidateLine === undefined) {
+        throw new Error(
+          `package.json's "build" script ("${script}") does not run ` +
+            'scripts/invalidate-build-info.mjs, so a failing tsc would leave the previous ' +
+            'build record in place, naming a dist/ a failed build has since changed',
+        );
+      }
+      if (tscLine === undefined) {
+        throw new Error(
+          `package.json's "build" script ("${script}") does not run tsc at all`,
+        );
+      }
+
+      expect(
+        invalidateLine,
+        `scripts/invalidate-build-info.mjs must run before tsc in package.json's "build" ` +
+          `script ("${script}"), or a failing tsc leaves the previous record believed`,
+      ).toBeLessThan(tscLine);
+    },
+  );
 });

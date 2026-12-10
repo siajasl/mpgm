@@ -486,6 +486,29 @@ async function reachableDeclarationRefs(
 }
 
 /**
+ * Whether `ref` is an ancestor of `tip` on `taskId`'s branch — the same
+ * `mergeBase`-then-`namesCommit` check `reachableDeclarationRefs` makes
+ * above, pulled out so `UnplacedRefError`'s refusal (T4.3.26 review, seq
+ * 26827, 77cdc35) can tell "an older commit this branch is really on" from
+ * "a commit this branch was never on at all" rather than conflating them.
+ *
+ * A ref `mergeBase` cannot resolve — not a real commit, prose, or anything
+ * else `git` rejects — answers `false` rather than throwing (CONV-4): the
+ * refusal already names the fact that nothing was placed, so an ambiguous
+ * answer here must not upgrade into the stronger claim that the ref is on
+ * the branch after all.
+ */
+async function isAncestorRef(
+  worktrees: WorktreeManager,
+  taskId: string,
+  ref: string,
+  tip: string,
+): Promise<boolean> {
+  const base = await worktrees.mergeBase(taskId, ref, tip);
+  return base !== undefined && namesCommit(ref, base);
+}
+
+/**
  * Wrap a `checks(ref)` callback so every ref it is actually asked about is
  * one read from the worktree, not one a session claimed (T4.3.26).
  *
@@ -1689,16 +1712,37 @@ export async function implementTask(options: ImplementOptions): Promise<Implemen
       // tip actually is (or that it could not be read at all). CI was never
       // asked, so this does not retry — retrying asks nothing new.
       if (cause instanceof UnplacedRefError) {
+        // States only what was actually checked (T4.3.26 review, seq 26827,
+        // 77cdc35): this refuses because `cause.reported` is not the tip, not
+        // because it names a commit the branch was never on — those are
+        // different claims, and the second is false exactly when a session
+        // committed twice and reported the first. `checksAgainstWorktreeTip`
+        // only throws `UnplacedRefError` once `namesCommit(reported, tip)`
+        // has already failed, so that comparison is never worth repeating
+        // here — what is worth one more git call is the narrower question of
+        // whether `cause.reported` is an *ancestor* of the tip rather than
+        // unrelated to it: the wrong claim sends an operator looking for a
+        // commit that is, in fact, sitting right there on the branch. An
+        // ancestor `mergeBase` cannot place (not a real commit, or a ref
+        // string entirely, like the prose case above) is reported as the
+        // narrower, always-true claim rather than guessed at.
+        const onBranch =
+          cause.tip === undefined
+            ? false
+            : await isAncestorRef(options.worktrees, task.id, cause.reported, cause.tip);
         return stop(
           `${task.id}: refusing to ask CI about '${cause.reported}' — ` +
             (cause.tip === undefined
               ? `could not read the commit '${worktree.branch}' is on, so nothing ` +
                 `can be checked against it`
-              : `it does not name the tip of '${worktree.branch}' (${cause.tip}). ` +
-                `That ref came from ${cause.source}, which named a commit the ` +
-                `branch is not on. This is not a build failure and CI was never ` +
-                `asked, so retrying will not change the answer — check what was ` +
-                `actually committed at '${worktree.path}'.`),
+              : `it is not the tip of '${worktree.branch}' (${cause.tip}). ` +
+                `That ref came from ${cause.source}, which named ${
+                  onBranch
+                    ? `an older commit still on '${worktree.branch}'`
+                    : `a commit not on '${worktree.branch}' at all`
+                }. This is not a build failure and CI was never asked, so ` +
+                `retrying will not change the answer — check what was actually ` +
+                `committed at '${worktree.path}'.`),
           { ref: cause.reported },
         );
       }

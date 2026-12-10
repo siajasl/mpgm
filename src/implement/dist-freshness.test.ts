@@ -144,7 +144,11 @@ function asDefaultRoot(
   args?: readonly string[],
 ) => { code: number; stderr: string } {
   mkdirSync(join(root, 'bin'), { recursive: true });
-  for (const name of ['dist-freshness.mjs', 'source-fingerprint.mjs']) {
+  for (const name of [
+    'dist-freshness.mjs',
+    'source-fingerprint.mjs',
+    'stderr-writer.mjs',
+  ]) {
     copyFileSync(join(BIN, name), join(root, 'bin', name));
   }
   const entry = join(root, 'bin', 'entry.mjs');
@@ -168,7 +172,11 @@ function asDefaultRoot(
  */
 function asMpgmEntry(root: string): (verb: string) => { code: number; stderr: string } {
   mkdirSync(join(root, 'bin'), { recursive: true });
-  for (const name of ['dist-freshness.mjs', 'source-fingerprint.mjs']) {
+  for (const name of [
+    'dist-freshness.mjs',
+    'source-fingerprint.mjs',
+    'stderr-writer.mjs',
+  ]) {
     copyFileSync(join(BIN, name), join(root, 'bin', name));
   }
   const entry = join(root, 'bin', 'mpgm.mjs');
@@ -403,6 +411,10 @@ describe('dist/ freshness (T4.3.25)', () => {
       expect(result.code).toBe(0);
       expect(result.stderr).toContain('stale');
       expect(result.stderr).toContain('status');
+      // Every refusal names the fix (CONV-3); this is not a refusal, but the
+      // operator still needs the same fix named, exactly as every refusal
+      // case above asserts (T4.3.31).
+      expect(result.stderr).toContain('npm run build');
     });
 
     it("refuses 'implement', a non-exempt verb, on the very same stale record", () => {
