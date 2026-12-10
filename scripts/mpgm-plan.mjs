@@ -3253,6 +3253,67 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['MNT-4', 'HIL-3', 'IMP-2'],
             },
+            {
+              id: 'T4.3.32',
+              title:
+                'The trace index never reads a merge commit, so CONV-8 on ' +
+                "the loop's own merges is a formality and a task's " +
+                'Closes-Task merge links nothing',
+              completionCriteria: [
+                'A trailer on a merge commit either reaches the trace index ' +
+                  'or is no longer required by CONV-8, and the change says ' +
+                  'which and why. Today `readCommits` ' +
+                  '(src/trace/git-history.ts) runs `git log --no-merges`, so ' +
+                  'no merge commit reaches the indexer: not the catch-up ' +
+                  'merge T4.3.30 gave a `Traces-To:` trailer, and not the ' +
+                  'merge `mergeMessage` writes with `Closes-Task: <taskId>` ' +
+                  'for every task the loop lands. CONV-8 (kb/conventions.md) ' +
+                  'still says every commit carries a trace trailer, and ' +
+                  "T4.3.26's review 4 (seq 26755) held an approved change for " +
+                  'a trailer on a loop-made merge that no index would ever ' +
+                  'have read. Found by the reviews of T4.3.30 (seq 27552 and ' +
+                  '27610), not supposed. If the index starts reading merges, ' +
+                  'the change says what that does to link counts and coverage ' +
+                  "(a merge repeats its branch's claims) and a test shows a " +
+                  '`Closes-Task` merge resolving to its task node. If CONV-8 ' +
+                  'instead exempts merge commits, that edit to ' +
+                  "kb/conventions.md carries the operator's approval in its " +
+                  'commit, since it changes a convention every reviewer ' +
+                  'checks.',
+                'The guarantee that a conflict-resolved catch-up merge ' +
+                  'carries its trailer is kernel-deep or says it is ' +
+                  'prompt-deep. Today it holds only because the resolver runs ' +
+                  'exactly `git commit --no-edit` ' +
+                  '(src/implement/conflict.ts), keeping the message git ' +
+                  'stored in `MERGE_MSG`; a resolver that concludes with `git ' +
+                  'commit -m ...` or an amend drops it and nothing checks the ' +
+                  'merge commit before review. Either the loop reads the ' +
+                  'resolved merge commit and refuses or reports one without a ' +
+                  'trailer paragraph, or the call site says the guarantee ' +
+                  'rests on the prompt.',
+                'Three small corrections the same reviews named: the ' +
+                  'stranded-rework comment in src/implement/loop.ts points to ' +
+                  '`reconcileRef` "a few hundred lines below" when the call ' +
+                  'is about 320 lines above; `catchUpMergeMessage` ' +
+                  '(src/implement/worktree.ts) is exported with a stated ' +
+                  'second caller that does not exist -- either the tests ' +
+                  'assert against it instead of a hand-written regex, or it ' +
+                  'becomes module-private with its doc saying the message ' +
+                  'reaches the resolver through `MERGE_MSG`; and the conflict ' +
+                  'test in src/implement/loop-conflict.test.ts anchors on a ' +
+                  'newline after the trailer that exists only because git ' +
+                  'kept its `# Conflicts:` block, so it tolerates the trailer ' +
+                  'being last, as the sibling test in worktree.test.ts ' +
+                  'already does.',
+                'It must not weaken what holds: a catch-up merge still ' +
+                  'carries a trailer and still never moves a reviewed tip; ' +
+                  'trailers stay readable only in a paragraph of their own ' +
+                  '(T4.2.11); a commit an author writes without a trailer is ' +
+                  'still reported.',
+              ],
+              dependsOn: [],
+              tracesTo: ['ART-2', 'IMP-1'],
+            },
           ],
         },
       ],
