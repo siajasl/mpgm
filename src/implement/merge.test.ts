@@ -504,6 +504,38 @@ describe('mergeChange', () => {
     return dir;
   }
 
+  /**
+   * A directory holding a `git` that answers exactly one invocation — `git
+   * merge-base --is-ancestor <ancestor> <descendant>` — with a failure real
+   * git cannot actually tell `false` from (exit `128`, the shape a bad
+   * object, a lock, or this host's own out-of-memory git failures take, as
+   * opposed to the `1` a real "not an ancestor" exits with), and delegates
+   * every other invocation — including every other `merge-base
+   * --is-ancestor` call — to the real binary, so the rest of a merge still
+   * runs for real (T4.3.33). Prepend the returned directory to `PATH` for
+   * the one call under test, and restore `PATH` immediately afterwards.
+   */
+  function fakeGitFailingIsAncestor(ancestor: string, descendant: string): string {
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const dir = mkdtempSync(join(tmpdir(), 'mpgm-fakegit-'));
+    tempDirs.push(dir);
+    writeFileSync(
+      join(dir, 'git'),
+      [
+        '#!/bin/sh',
+        `if [ "$1" = "merge-base" ] && [ "$2" = "--is-ancestor" ] && ` +
+          `[ "$3" = "${ancestor}" ] && [ "$4" = "${descendant}" ]; then`,
+        '  echo "fatal: simulated git failure (bad object / out of memory)" 1>&2',
+        '  exit 128',
+        'fi',
+        `exec "${realGit}" "$@"`,
+        '',
+      ].join('\n'),
+    );
+    chmodSync(join(dir, 'git'), 0o755);
+    return dir;
+  }
+
   // T4.2.12: `mergeBranch` used to record `git rev-parse HEAD` against the
   // local trunk alone and stop there, so the sha `ChangeMerged` carried lived
   // only on the machine that made it. A test asserting merely that *some* sha
@@ -690,6 +722,58 @@ describe('mergeChange', () => {
     expect(second.reason).toContain(String(first.commit));
   });
 
+  // T4.3.33: the check above (`remoteAlreadyHasIt`) used to read every git
+  // failure the same way `isAncestor` does elsewhere — as `false`, "the
+  // remote lacks it" — but here that reading is permission to redo: push
+  // again and record a second `ChangeMerged` for a merge the remote may
+  // already carry (CONV-4, the same permit-on-ambiguity shape T4.3.28's own
+  // rework argued against for the pre-merge check). Reproduced here by
+  // making the exact comparison this call makes — `is-ancestor <commit>
+  // <commit>` — fail the way a bad object or an out-of-memory git would,
+  // rather than answering truthfully.
+  it('refuses rather than redoes a push when it cannot tell the remote already has its own merge', async () => {
+    const { repo, branch, ref } = await repoWithBranch();
+    const remote = newBareRemote();
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', 'origin', 'main']);
+
+    const first = await mergeChange({
+      runId: 'run-1',
+      repo,
+      branch,
+      request: request({ ref }),
+    });
+    expect(first.merged).toBe(true);
+    const commit = String(first.commit);
+
+    const fakeGitDir = fakeGitFailingIsAncestor(commit, commit);
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${fakeGitDir}:${originalPath ?? ''}`;
+
+    const events: EventInput[] = [];
+    let second: Awaited<ReturnType<typeof mergeChange>>;
+    try {
+      second = await mergeChange({
+        runId: 'run-1',
+        repo,
+        branch,
+        request: request({ ref }),
+        emit: (event) => {
+          events.push(event);
+        },
+      });
+    } finally {
+      process.env.PATH = originalPath;
+    }
+
+    expect(second.merged).toBe(false);
+    expect(second.reason).toContain('could not tell');
+    expect(second.reason).toContain(commit);
+    // Not redone: no second push, no second `ChangeMerged` recorded for a
+    // merge the remote may already carry.
+    expect(events.filter((event) => event.type === 'ChangeMerged')).toHaveLength(0);
+  });
+
   // T4.3.28, independent review of T4.3.22's fixes, case A: a branch with no
   // commits of its own (the trunk's own tip at the moment it was cut, never
   // advanced), with the remote moved ahead by something else entirely. The
@@ -778,6 +862,10 @@ describe('mergeChange', () => {
     expect(result.reason).toContain('already merged into');
     expect(result.reason).toContain(ref);
     expect(result.reason).toContain('mpgm record-merge T1');
+    // T4.3.33: unlike case D, this merge reached `into` by way of the
+    // remote, so 'origin/main' already carries it — the refusal must not
+    // send the operator to push something that is already there.
+    expect(result.reason).not.toContain('git push');
     expect(events.filter((event) => event.type === 'ChangeMerged')).toHaveLength(0);
     expect(git(repo, ['rev-parse', 'HEAD'])).toBe(localHead);
   });
@@ -810,6 +898,12 @@ describe('mergeChange', () => {
     expect(result.reason).toContain('already merged into');
     expect(result.reason).toContain(ref);
     expect(result.reason).toContain('mpgm record-merge T1');
+    // T4.3.33: the hand merge is local only — `verifyOperatorMerge` (what
+    // `mpgm record-merge` calls) fetches 'origin/main' and refuses until it
+    // carries this commit, so the refusal has to name the push the operator
+    // still owes it, not merely the command that fails without it.
+    expect(result.reason).toContain(`git push origin main`);
+    expect(result.reason).toContain(handMerge);
     expect(events.filter((event) => event.type === 'ChangeMerged')).toHaveLength(0);
     // Not pushed: the hand merge stays exactly where the operator left it,
     // local only.
@@ -819,6 +913,51 @@ describe('mergeChange', () => {
       }).trim(),
     ).not.toBe(handMerge);
     expect(git(repo, ['rev-parse', 'HEAD'])).toBe(handMerge);
+  });
+
+  // T4.3.33: case D's refusal above names two steps -- push, then
+  // record-merge. Follow only the second and `verifyOperatorMerge` (what
+  // `mpgm record-merge` calls before recording anything) refuses exactly the
+  // way T4.3.28's own case-D test built; follow both and it agrees. A
+  // refusal that named only the second step would read as fixed by this
+  // test's first half and never get to the point.
+  it('is satisfied by following both steps the local-only refusal names, not merely the second', async () => {
+    const { repo, branch, ref } = await repoWithBranch();
+    const remote = newBareRemote();
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', 'origin', 'main']);
+
+    git(repo, ['merge', '--no-ff', '--no-edit', '-m', 'merged by hand', branch]);
+    const handMerge = git(repo, ['rev-parse', 'HEAD']);
+
+    const refused = await mergeChange({
+      runId: 'run-1',
+      repo,
+      branch,
+      request: request({ ref }),
+    });
+    expect(refused.merged).toBe(false);
+    expect(refused.reason).toContain('git push origin main');
+
+    const beforePush = await verifyOperatorMerge({
+      repo,
+      claimedCommit: handMerge,
+      into: 'main',
+      taskId: 'T1',
+      branch,
+    });
+    expect(beforePush.verified).toBe(false);
+
+    git(repo, ['push', 'origin', 'main']);
+
+    const afterPush = await verifyOperatorMerge({
+      repo,
+      claimedCommit: handMerge,
+      into: 'main',
+      taskId: 'T1',
+      branch,
+    });
+    expect(afterPush).toMatchObject({ verified: true, commit: handMerge });
   });
 
   // T4.2.12 rework: a plain, unforced `git push` after the local `--no-ff`
