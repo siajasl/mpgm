@@ -9,6 +9,7 @@ import { EventLog } from '../event/store.js';
 import type { EffectJournal } from '../effect/journal.js';
 import { MEMORY } from '../database.js';
 import { fold } from '../state/reduce.js';
+import { fixtureGitEnv } from '../test/git-fixture-env.js';
 import { codeReviewSchema } from '../schemas.js';
 import { mergeVerdict, type CheckRun } from './checks.js';
 import {
@@ -26,7 +27,11 @@ import { WorktreeManager } from './worktree.js';
 const tempDirs: string[] = [];
 
 function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', [...args], {
+    cwd,
+    encoding: 'utf8',
+    env: fixtureGitEnv(),
+  }).trim();
 }
 
 function newRepo(): string {
