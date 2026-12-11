@@ -346,6 +346,69 @@ export function isReviewDispatchId(taskId: string, dispatchedId: string): boolea
 }
 
 /**
+ * Whether `dispatchedId` is the trunk catch-up conflict resolver's id for
+ * `taskId` — `${taskId}-catchup` or `${taskId}-catchup-2`
+ * (`catchUpAndResolve`, `loop.ts`), the two literal suffixes that function's
+ * two call sites pass — rather than the task's own bare id or an
+ * implementer/repair/rework dispatch under it.
+ *
+ * Exported for the same reason {@link isReviewDispatchId} is: `redirectNoteIsLive`
+ * below treats a resolve-conflict dispatch as never reading an implementer's
+ * note, for the same reason it treats a review dispatch that way (T4.3.29),
+ * and {@link redirectNoteReader} needs the same predicate `mpgm status` relies
+ * on to name which dispatch actually spent a note, rather than a second rule
+ * that could drift from this one.
+ */
+export function isResolveConflictDispatchId(
+  taskId: string,
+  dispatchedId: string,
+): boolean {
+  return dispatchedId === `${taskId}-catchup` || dispatchedId === `${taskId}-catchup-2`;
+}
+
+/**
+ * The first dispatch, if any, that has already spent `taskId`'s redirect
+ * note recorded at log sequence `redirectSeq` — the single rule
+ * {@link redirectNoteIsLive} below is built from, and the rule `mpgm status`
+ * (`cli/commands.ts`, T4.3.29) reads back to name the dispatch that read a
+ * note rather than only whether one did, so the two surfaces cannot disagree
+ * about what counts as a read.
+ *
+ * "Spent it" means: the first `TaskDispatched` after `redirectSeq`, for this
+ * run and this task (by bare id or a non-review, non-resolve-conflict
+ * session-only suffix — `lastTaskDispatchedSeq`'s own matching, repeated
+ * here rather than shared with it because that function answers a different
+ * question, "when did this task last move at all", for `redirectAuthorizesContinuation`'s
+ * unrelated "one redirect buys one round" accounting, which still counts a
+ * catch-up dispatch as activity). `undefined` when nothing has.
+ */
+export function redirectNoteReader(
+  events: readonly StoredEvent[],
+  runId: string,
+  taskId: string,
+  redirectSeq: number,
+): { readonly dispatchedId: string; readonly seq: number } | undefined {
+  for (const event of events) {
+    if (
+      event.type !== 'TaskDispatched' ||
+      event.runId !== runId ||
+      event.seq <= redirectSeq
+    ) {
+      continue;
+    }
+    const dispatchedId = (event.payload as TaskDispatchedPayload).taskId;
+    if (
+      (dispatchedId === taskId || dispatchedId.startsWith(`${taskId}-`)) &&
+      !isReviewDispatchId(taskId, dispatchedId) &&
+      !isResolveConflictDispatchId(taskId, dispatchedId)
+    ) {
+      return { dispatchedId, seq: event.seq };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Whether an operator's redirect note for `taskId`, recorded at log sequence
  * `redirectSeq`, is still the note the session about to be dispatched as
  * `kind` should read (T4.3.27).
@@ -358,26 +421,53 @@ export function isReviewDispatchId(taskId: string, dispatchedId: string): boolea
  * not merely "not yet" — a review dispatched the moment after the redirect
  * landed gets nothing either, the same as one dispatched an hour later.
  *
+ * `kind === 'resolve-conflict'` answers `false` the same way, since T4.3.29:
+ * the trunk catch-up conflict resolver (`catchUpAndResolve`, `loop.ts`) runs
+ * under the implementer's role but on a prompt `renderConflict` builds from
+ * the conflicted files alone, reconciling two sides of a merge rather than
+ * doing the work the operator's note is about. Until this, it counted as an
+ * ordinary read by nothing more deliberate than matching dispatch ids the
+ * same way {@link lastTaskDispatchedSeq} does, so a resolver dispatched ahead
+ * of the round loop on a re-run (`implementTask`, `loop.ts` — the catch-up
+ * merge runs before any session) could read a note the operator wrote for
+ * the implementer, off a prompt that never mentions the task's own feature
+ * work, and leave it already spent by the time the implementing session that
+ * was actually meant to see it ran — with no signal anywhere that this had
+ * happened. The audience mismatch is the same shape the 2026-11-23 incident
+ * above closed for review; this closes it for the other session kind that
+ * can land between a redirect and the session it was written for.
+ *
  * For every other kind, the note lives only until the first *other* such
  * session dispatched since the redirect landed. That is deliberately not
- * "the very next dispatch of any kind": a review in between does not count
- * as having read the note (it was never shown it), so the note is still
- * there, unread, for the next implement/repair/rework/resolve-conflict
- * session that can actually act on it — which is what let a rework round
- * re-read "make no other change" after a review had already rejected the
- * commit the note was written for, with no implementer session in between
- * to have spent it on. Once a non-review session *has* run since the
- * redirect, though, the note does not resurface for the round's later
- * rework or any later round — the single read it buys (T4.3.17 binds the
- * same redirect's *continuation* to one round; this binds its *content* to
- * one session) is already spent, and only a fresh redirect writes a new one.
+ * "the very next dispatch of any kind": a review or a resolve-conflict
+ * dispatch in between does not count as having read the note (neither was
+ * ever shown it), so the note is still there, unread, for the next
+ * implement/repair/rework session that can actually act on it — which is
+ * what let a rework round re-read "make no other change" after a review had
+ * already rejected the commit the note was written for, with no implementer
+ * session in between to have spent it on. Once a non-review,
+ * non-resolve-conflict session *has* run since the redirect, though, the
+ * note does not resurface for the round's later rework or any later round —
+ * the single read it buys (T4.3.17 binds the same redirect's *continuation*
+ * to one round; this binds its *content* to one session) is already spent,
+ * and only a fresh redirect writes a new one.
  *
- * Matches dispatch ids the same way {@link lastTaskDispatchedSeq} does: the
- * bare `taskId` or anything starting with `${taskId}-`, so the trunk
- * catch-up conflict resolver (`${taskId}-catchup[-n]`) counts as a read the
- * same way a plain `repair` or `rework` dispatch does, and an unrelated task
- * whose id merely shares the prefix (`'T10'` against a redirect for
- * `'T1'`) does not.
+ * Built from {@link redirectNoteReader} rather than its own scan, so `mpgm
+ * status` can ask the identical question this answers without a second rule
+ * that could drift from it (T4.3.29).
+ *
+ * A note scoped by the operator to a particular session kind, or to the next
+ * `N` dispatches rather than the next one, was not built instead: either
+ * needs a new flag on `mpgm redirect` (`--kind`, `--count`) that is more to
+ * type, more to get wrong (a kind an operator misspells, or a count that
+ * outlives the session it was meant for exactly the way the unbounded note
+ * T4.3.27 replaced did), and more surface for `intervene` to validate, for a
+ * problem the kernel can already decide correctly on its own — which session
+ * kinds are not the implementer is a fact about the loop's own session
+ * shapes, not something every redirecting operator should have to know and
+ * state by hand. The refusal stands on record beside the choice actually
+ * made, the same as T4.3.27 recorded its refusal of a standing, unbounded
+ * note in `intervene`'s own doc (`cli/commands.ts`).
  */
 export function redirectNoteIsLive(
   events: readonly StoredEvent[],
@@ -386,21 +476,8 @@ export function redirectNoteIsLive(
   redirectSeq: number,
   kind: SessionKind,
 ): boolean {
-  if (kind === 'review') {
+  if (kind === 'review' || kind === 'resolve-conflict') {
     return false;
   }
-  return !events.some((event) => {
-    if (
-      event.type !== 'TaskDispatched' ||
-      event.runId !== runId ||
-      event.seq <= redirectSeq
-    ) {
-      return false;
-    }
-    const dispatchedId = (event.payload as TaskDispatchedPayload).taskId;
-    return (
-      (dispatchedId === taskId || dispatchedId.startsWith(`${taskId}-`)) &&
-      !isReviewDispatchId(taskId, dispatchedId)
-    );
-  });
+  return redirectNoteReader(events, runId, taskId, redirectSeq) === undefined;
 }

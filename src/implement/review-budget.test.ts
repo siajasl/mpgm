@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { StoredEvent } from '../event/envelope.js';
 import {
   isReviewDispatchId,
+  isResolveConflictDispatchId,
   priorReviewBudgetOf,
   redirectAuthorizesContinuation,
   redirectNoteIsLive,
+  redirectNoteReader,
 } from './review-budget.js';
 
 const ALWAYS_REACHABLE = () => true;
@@ -374,9 +376,27 @@ describe('redirectNoteIsLive (T4.3.27)', () => {
     expect(redirectNoteIsLive(events, 'r', 'T1', 9, 'rework')).toBe(true);
   });
 
-  it('counts the trunk catch-up conflict resolver as a read, by its session-only suffix', () => {
+  it('is never live for a resolve-conflict session, however soon after the redirect (T4.3.29)', () => {
+    // The same audience mismatch T4.3.27 closed for review: the trunk
+    // catch-up conflict resolver runs under the implementer's role but on a
+    // prompt built from the conflicted files alone, not the task's feature
+    // work the note is about.
+    const events: StoredEvent[] = [];
+    expect(redirectNoteIsLive(events, 'r', 'T1', 9, 'resolve-conflict')).toBe(false);
+  });
+
+  it('does not let the trunk catch-up conflict resolver spend the note, by its session-only suffix (T4.3.29)', () => {
+    // Reverses the pre-T4.3.29 rule: a resolver dispatched ahead of the round
+    // loop on a re-run (`catchUpAndResolve`, `loop.ts`) must not silently
+    // consume a note the operator wrote for the implementer — the note stays
+    // live for the implementing session that actually follows it.
     const events = [dispatched(10, 'T1-catchup')];
-    expect(redirectNoteIsLive(events, 'r', 'T1', 9, 'implement')).toBe(false);
+    expect(redirectNoteIsLive(events, 'r', 'T1', 9, 'implement')).toBe(true);
+  });
+
+  it('stays live across a resolve-conflict dispatch for the rework round after it, the same as review (T4.3.29)', () => {
+    const events = [dispatched(10, 'T1-catchup-2')];
+    expect(redirectNoteIsLive(events, 'r', 'T1', 9, 'rework')).toBe(true);
   });
 
   it('ignores a dispatch recorded before the redirect, or for a different run or task', () => {
@@ -391,5 +411,59 @@ describe('redirectNoteIsLive (T4.3.27)', () => {
   it('does not treat an unrelated task whose id merely shares the prefix as a read', () => {
     const events = [dispatched(10, 'T10')];
     expect(redirectNoteIsLive(events, 'r', 'T1', 9, 'implement')).toBe(true);
+  });
+});
+
+describe('isResolveConflictDispatchId (T4.3.29)', () => {
+  it('matches the two literal suffixes catchUpAndResolve dispatches under', () => {
+    expect(isResolveConflictDispatchId('T1', 'T1-catchup')).toBe(true);
+    expect(isResolveConflictDispatchId('T1', 'T1-catchup-2')).toBe(true);
+  });
+
+  it('does not match the bare task id, a review dispatch, or an unrelated task', () => {
+    expect(isResolveConflictDispatchId('T1', 'T1')).toBe(false);
+    expect(isResolveConflictDispatchId('T1', 'T1-review')).toBe(false);
+    expect(isResolveConflictDispatchId('T1', 'T10-catchup')).toBe(false);
+  });
+});
+
+describe('redirectNoteReader (T4.3.29)', () => {
+  it('reports no reader when nothing has dispatched since the redirect', () => {
+    expect(redirectNoteReader([], 'r', 'T1', 9)).toBeUndefined();
+  });
+
+  it('names the first non-review, non-resolve-conflict dispatch as the reader', () => {
+    const events = [dispatched(10)];
+    expect(redirectNoteReader(events, 'r', 'T1', 9)).toEqual({
+      dispatchedId: 'T1',
+      seq: 10,
+    });
+  });
+
+  it('skips a review dispatch and a resolve-conflict dispatch to find the real reader', () => {
+    const events = [
+      dispatched(10, 'T1-review'),
+      dispatched(11, 'T1-catchup'),
+      dispatched(12, 'T1-repair-2'),
+    ];
+    expect(redirectNoteReader(events, 'r', 'T1', 9)).toEqual({
+      dispatchedId: 'T1-repair-2',
+      seq: 12,
+    });
+  });
+
+  it('is the rule redirectNoteIsLive is built from, for every non-special kind', () => {
+    // Same scenario, two surfaces: `mpgm status` (via this function) and the
+    // loop's own dispatch guard (via `redirectNoteIsLive`) must agree.
+    const events = [dispatched(10, 'T1-catchup')];
+    expect(redirectNoteReader(events, 'r', 'T1', 9)).toBeUndefined();
+    expect(redirectNoteIsLive(events, 'r', 'T1', 9, 'implement')).toBe(true);
+
+    const spent = [dispatched(10)];
+    expect(redirectNoteReader(spent, 'r', 'T1', 9)).toEqual({
+      dispatchedId: 'T1',
+      seq: 10,
+    });
+    expect(redirectNoteIsLive(spent, 'r', 'T1', 9, 'repair')).toBe(false);
   });
 });
