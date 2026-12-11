@@ -3314,6 +3314,56 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['ART-2', 'IMP-1'],
             },
+            {
+              id: 'T4.3.33',
+              title:
+                "mergeChange's refusal names a record-merge that will " +
+                'refuse a local-only merge, and its remote-containment ' +
+                'check still permits on a git failure',
+              completionCriteria: [
+                'A refusal from `mergeChange` that sends the operator to ' +
+                  '`mpgm record-merge` names every step that command needs. ' +
+                  'Today the case B/D refusal in src/implement/merge.ts says ' +
+                  'to run `mpgm record-merge <task> --commit <head> --by ' +
+                  '<who>`, but when the merge exists only locally -- the ' +
+                  "state T4.3.28's own case-D test builds -- " +
+                  '`verifyOperatorMerge` checks against the fetched remote ' +
+                  "trunk and refuses (\"not reachable from 'origin/main' after " +
+                  'fetching it"). The message says the merge must be on ' +
+                  '`<remote>/<into>` first, and a test asserts it does. Found ' +
+                  'by the review that approved T4.3.28 (seq 27970, 29d7ae0), ' +
+                  'which reproduced the refusal, not supposed.',
+                "`mergeChange`'s check of whether the remote already has " +
+                  "this task's own merge refuses when git cannot answer, " +
+                  'rather than reading a failure as "no". Today ' +
+                  '`remoteAlreadyHasIt` uses `isAncestor`, which maps every ' +
+                  'git failure (a bad object, a lock, the out-of-memory git ' +
+                  'failures this host produces) to false, so a merge the ' +
+                  'remote already carries looks unpushed and a second ' +
+                  '`ChangeMerged` is emitted for it -- the ' +
+                  "permit-on-ambiguity T4.3.28's own rework argued against " +
+                  'for the pre-merge check (CONV-4). Either this comparison ' +
+                  'tells "not an ancestor" from "could not answer" and ' +
+                  'refuses on the latter, or the error propagates into the ' +
+                  'surrounding `MergeError`; a test drives a failing ' +
+                  'comparison and asserts no second `ChangeMerged`. Whether ' +
+                  "`isAncestor`'s other callers need the same treatment is " +
+                  'said, not left implicit.',
+                "In `perform`, the inner `const head` holding the trunk's " +
+                  'commit sha is renamed (e.g. `trunkHead`) so it no longer ' +
+                  'shadows the outer `head` that holds the current branch ' +
+                  'name.',
+                'It must not weaken what T4.3.28 holds: cases A, B and D ' +
+                  'still refuse with no `ChangeMerged`; a merge is still ' +
+                  'recorded only when HEAD moved and `HEAD^2` is the tip; a ' +
+                  'failed push is still carried to the remote by a re-run ' +
+                  'with exactly one `ChangeMerged`; a hand merge is still ' +
+                  'recorded only through `mpgm record-merge` after ' +
+                  '`verifyOperatorMerge` agrees.',
+              ],
+              dependsOn: [],
+              tracesTo: ['IMP-1', 'ORC-5', 'OBS-1'],
+            },
           ],
         },
       ],
