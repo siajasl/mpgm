@@ -3406,6 +3406,58 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['TST-1', 'TST-6'],
             },
+            {
+              id: 'T4.3.35',
+              title:
+                "The refusal's 'not on the branch at all' rests on a second " +
+                "copy of commit-ref's abbreviation limits, and the stderr " +
+                'writer ignores a short write',
+              completionCriteria: [
+                'Whether a reported ref is long enough to compare is ' +
+                  'decided in one place. Today `isAncestorRef` ' +
+                  '(src/implement/loop.ts) tests `USABLE_ABBREVIATION`, a ' +
+                  'literal `/^[0-9a-f]{7,40}$/i` restating `MIN_ABBREVIATION` ' +
+                  'and `SHA_LENGTH` from src/implement/commit-ref.ts. Its ' +
+                  'false/undefined split is honest only while the two agree: ' +
+                  'if the floor in commit-ref.ts rose to 8, a 7-hex ref would ' +
+                  'be refused by `namesCommit` yet pass ' +
+                  '`USABLE_ABBREVIATION`, and the refusal would again claim ' +
+                  '"a commit not on \'<branch>\' at all" on evidence that says ' +
+                  'only "not comparable" -- the unchecked claim T4.3.31 ' +
+                  'removed, brought back by an edit to another file. ' +
+                  'commit-ref.ts exports the predicate, built from its own ' +
+                  'constants, and loop.ts calls it. Found by the review that ' +
+                  'approved T4.3.31 (seq 28470, 9dded25), not supposed.',
+                '`writeStderr` (bin/stderr-writer.mjs) delivers the whole ' +
+                  'message or says it may not. Today it treats any ' +
+                  '`writeSync` that does not throw as a complete write and ' +
+                  'ignores the byte count returned, so a short write would ' +
+                  'truncate the diagnostic the module exists to deliver, ' +
+                  'contradicting its own doc. Both current messages are well ' +
+                  'under PIPE_BUF, where a non-blocking pipe write is ' +
+                  'all-or-EAGAIN, so either the loop writes the remainder ' +
+                  'until the budget is spent, or the doc states the PIPE_BUF ' +
+                  'limit its guarantee depends on.',
+                'Two small corrections the same review named: the comment ' +
+                  'in src/implement/dist-freshness-wiring.test.ts claims the ' +
+                  'import assertion fails when either call site reverts to a ' +
+                  'raw `writeSync(2, ...)`, when one reverted site leaves the ' +
+                  'import alive and is caught only by the fd-2 scan -- it ' +
+                  'says what holds; and the fixture helper in ' +
+                  'src/implement/build-invalidation.test.ts copies files by ' +
+                  'spawning `cp` where its sibling in dist-freshness.test.ts ' +
+                  'uses `copyFileSync` -- it uses the same idiom, or both ' +
+                  'share one helper.',
+                'It must not weaken what T4.3.31 holds: a failed write to ' +
+                  'fd 2 still changes neither verdict; the build still ' +
+                  'invalidates its record before compiling; the wiring suite ' +
+                  'still fails on a raw fd-2 write at any entry point; the ' +
+                  'refusal still asks CI nothing and still names an ancestor ' +
+                  'as one.',
+              ],
+              dependsOn: [],
+              tracesTo: ['IMP-2', 'HIL-3', 'MNT-4'],
+            },
           ],
         },
       ],
