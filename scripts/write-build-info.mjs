@@ -7,8 +7,17 @@
  *
  * Run as the last step of `build` (`package.json`), after `tsc` — `&&`, not
  * a separate npm lifecycle hook, so a failed `tsc` never reaches this and
- * leaves whatever record the previous successful build left in place,
- * correctly reporting stale once the checkout moves again.
+ * no record is written for a `dist/` that did not compile.
+ *
+ * Writing only on success is sufficient *because* the previous record is
+ * already gone by then: `scripts/invalidate-build-info.mjs` deletes it
+ * before `tsc` runs (T4.3.31). It was not sufficient on its own, which this
+ * doc used to claim — a failed `tsc` still emits, so leaving the previous
+ * build's record in place left a fingerprint that is true of neither the
+ * `dist/` on disk nor nothing at all, and the guard believed it again the
+ * moment the checkout moved back to the source that record names. That
+ * sibling module's doc has the full account; read it before concluding the
+ * invalidation step is redundant.
  *
  * `bin/dist-freshness.mjs` is this record's only reader; see that module's
  * doc comment for why a stale or missing record refuses rather than being

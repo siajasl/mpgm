@@ -78,9 +78,13 @@ describe('writeStderr survives a failing fd-2 write (T4.3.31)', () => {
       .mockImplementationOnce(() => undefined);
     const writeStderr = await loadWriteStderr();
 
-    // Fails against the unmodified call site this replaced
-    // (`writeSync(2, ...)` with no try/catch at all): that threw on the
-    // very first `EAGAIN` and never reached a third, successful call.
+    // Fails against a `writeStderr` that does not retry — a bare
+    // `writeSync(2, ...)` with no try/catch, which is the shape this helper
+    // replaced: that throws on the first `EAGAIN` and never reaches a
+    // third, successful call. What this suite checks is the helper, not its
+    // callers: that `bin/dist-freshness.mjs` still routes both of its
+    // messages through it is asserted statically, over the file's text, in
+    // `dist-freshness-wiring.test.ts` (T4.3.31 review, round 1, finding 1).
     expect(() => {
       writeStderr('hello\n');
     }).not.toThrow();

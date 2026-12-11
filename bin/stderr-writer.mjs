@@ -24,9 +24,17 @@
  * still exited non-zero but lost the message naming the fix (CONV-3).
  *
  * `EAGAIN` on a pipe is transient — the condition clears once the reader
- * drains it, which for a message this short is ordinarily microseconds — so
- * this retries a bounded number of times rather than giving up after the
- * first. Any other failure (a closed fd, `EPIPE`) is not transient and is
+ * drains it — so this retries a bounded number of times rather than giving
+ * up after the first. The retries are cheap best-effort and nothing more:
+ * they are immediate, with no sleep or yield between them, so they do not
+ * wait for the reader to be scheduled and a pipe that is still full after
+ * twenty attempts loses the message (T4.3.31 review, round 1, finding 3 —
+ * an earlier version of this paragraph claimed the budget covered the
+ * microseconds a drain takes, which 20 synchronous attempts do not span).
+ * Buying more than that would mean blocking the process on a diagnostic,
+ * which is the wrong trade for a line whose loss, by this module's own
+ * contract below, must change nothing. Any other failure (a closed fd,
+ * `EPIPE`) is not transient and is
  * given up on immediately. Either way, a write that never lands is
  * swallowed, not rethrown: this is only a diagnostic, and failing to print
  * one must never change a verdict its caller already reached — the caller

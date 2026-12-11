@@ -486,26 +486,59 @@ async function reachableDeclarationRefs(
 }
 
 /**
+ * A ref git itself would resolve as an abbreviated object name — the shape
+ * `namesCommit` compares on, restated here only to tell its `false` for "not
+ * an ancestor" from its `false` for "not comparable" (see
+ * {@link isAncestorRef}).
+ */
+const USABLE_ABBREVIATION = /^[0-9a-f]{7,40}$/i;
+
+/**
  * Whether `ref` is an ancestor of `tip` on `taskId`'s branch — the same
  * `mergeBase`-then-`namesCommit` check `reachableDeclarationRefs` makes
  * above, pulled out so `UnplacedRefError`'s refusal (T4.3.26 review, seq
  * 26827, 77cdc35) can tell "an older commit this branch is really on" from
  * "a commit this branch was never on at all" rather than conflating them.
  *
- * A ref `mergeBase` cannot resolve — not a real commit, prose, or anything
- * else `git` rejects — answers `false` rather than throwing (CONV-4): the
- * refusal already names the fact that nothing was placed, so an ambiguous
- * answer here must not upgrade into the stronger claim that the ref is on
- * the branch after all.
+ * Three answers, not two (T4.3.31 review, round 1): `true` and `false` are
+ * claims this made and can stand behind, and `undefined` is "could not
+ * tell" — `mergeBase` resolved nothing, or resolved something
+ * `namesCommit` cannot confirm (an ambiguous short prefix), or the git call
+ * itself failed. Collapsing that third case into `false` is the very defect
+ * this function was added to remove, one level down: it would let the
+ * refusal assert "a commit not on this branch at all" on evidence that says
+ * only "not placed". The caller phrases each of the three separately.
+ *
+ * Nothing thrown (CONV-4, and the review's own finding on the first round):
+ * this is called from inside a `catch` whose whole job is to produce a
+ * diagnostic, so a `git worktree list` failure underneath `mergeBase` must
+ * degrade to "could not tell" rather than replace the refusal with an
+ * exception.
  */
 async function isAncestorRef(
   worktrees: WorktreeManager,
   taskId: string,
   ref: string,
   tip: string,
-): Promise<boolean> {
-  const base = await worktrees.mergeBase(taskId, ref, tip);
-  return base !== undefined && namesCommit(ref, base);
+): Promise<boolean | undefined> {
+  let base;
+  try {
+    base = await worktrees.mergeBase(taskId, ref, tip);
+  } catch {
+    return undefined;
+  }
+  if (base === undefined) {
+    return undefined;
+  }
+  if (namesCommit(ref, base)) {
+    return true;
+  }
+  // `namesCommit` answers `false` for two different things: a usable
+  // abbreviation that does not prefix the merge base (really not an
+  // ancestor) and a `ref` it cannot compare at all — shorter than git's
+  // abbreviation floor, or not hex, like a branch name or prose. Only the
+  // first is a negative answer; the second is another "could not tell".
+  return USABLE_ABBREVIATION.test(ref.trim()) ? false : undefined;
 }
 
 /**
@@ -1702,10 +1735,11 @@ export async function implementTask(options: ImplementOptions): Promise<Implemen
         },
       });
     } catch (cause) {
-      // The ref `checksAgainstWorktreeTip` found could not be placed on the
+      // The ref `checksAgainstWorktreeTip` found is not the tip of the
       // branch — checked first, and distinctly: this is not CI being down,
-      // it is the loop refusing to ask CI about a commit the branch is not
-      // on (T4.3.26). Named precisely enough to act on without reading this
+      // it is the loop refusing to ask CI about a ref that does not name
+      // what the worktree is actually on (T4.3.26), whether or not the
+      // branch is on it at all. Named precisely enough to act on without reading this
       // file (CONV-3): what was reported, which session reported it
       // (`cause.source` — not always the implementing one, since a round
       // polls CI again after every repair attempt), and what the worktree's
@@ -1722,13 +1756,16 @@ export async function implementTask(options: ImplementOptions): Promise<Implemen
         // here — what is worth one more git call is the narrower question of
         // whether `cause.reported` is an *ancestor* of the tip rather than
         // unrelated to it: the wrong claim sends an operator looking for a
-        // commit that is, in fact, sitting right there on the branch. An
-        // ancestor `mergeBase` cannot place (not a real commit, or a ref
-        // string entirely, like the prose case above) is reported as the
-        // narrower, always-true claim rather than guessed at.
+        // commit that is, in fact, sitting right there on the branch. A ref
+        // the probe cannot place — not a real commit, or not a sha at all,
+        // like the prose case above — gets a third phrasing of its own
+        // rather than the stronger of the two (T4.3.31 review, round 1):
+        // "could not place it" is what was checked there, and claiming the
+        // branch was never on it is the same unchecked claim this bullet
+        // exists to remove, one case further in.
         const onBranch =
           cause.tip === undefined
-            ? false
+            ? undefined
             : await isAncestorRef(options.worktrees, task.id, cause.reported, cause.tip);
         return stop(
           `${task.id}: refusing to ask CI about '${cause.reported}' — ` +
@@ -1737,9 +1774,11 @@ export async function implementTask(options: ImplementOptions): Promise<Implemen
                 `can be checked against it`
               : `it is not the tip of '${worktree.branch}' (${cause.tip}). ` +
                 `That ref came from ${cause.source}, which named ${
-                  onBranch
+                  onBranch === true
                     ? `an older commit still on '${worktree.branch}'`
-                    : `a commit not on '${worktree.branch}' at all`
+                    : onBranch === false
+                      ? `a commit not on '${worktree.branch}' at all`
+                      : `a ref this branch's history could not place either way`
                 }. This is not a build failure and CI was never asked, so ` +
                 `retrying will not change the answer — check what was actually ` +
                 `committed at '${worktree.path}'.`),
