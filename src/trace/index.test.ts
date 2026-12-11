@@ -12,6 +12,7 @@ import {
 import { ArtifactStore, type Artifact } from '../artifact/store.js';
 import { MEMORY, openDatabase } from '../database.js';
 import { projectArtifactSchemas } from '../schemas.js';
+import { fixtureGitEnv } from '../test/git-fixture-env.js';
 import { TraceIndex } from './index-store.js';
 import { TraceIndexer } from './indexer.js';
 import { extractArtifactLinks, extractCommitLinks } from './links.js';
@@ -689,16 +690,18 @@ function repository(): {
   commit: (m: string) => void;
 } {
   const root = newRoot();
-  execFileSync('git', ['init', '--quiet'], { cwd: root });
-  execFileSync('git', ['config', 'user.email', 'trace@example.com'], { cwd: root });
-  execFileSync('git', ['config', 'user.name', 'trace test'], { cwd: root });
+  const env = fixtureGitEnv();
+  execFileSync('git', ['init', '--quiet'], { cwd: root, env });
+  execFileSync('git', ['config', 'user.email', 'trace@example.com'], { cwd: root, env });
+  execFileSync('git', ['config', 'user.name', 'trace test'], { cwd: root, env });
   writeFileSync(join(root, '.gitignore'), '.mpgm/\n');
 
   const store = new ArtifactStore({ root, schemas });
   const commit = (message: string): void => {
-    execFileSync('git', ['add', '--all'], { cwd: root });
+    execFileSync('git', ['add', '--all'], { cwd: root, env });
     execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', message], {
       cwd: root,
+      env,
     });
   };
 

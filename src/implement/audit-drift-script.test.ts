@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { fixtureGitEnv } from '../test/git-fixture-env.js';
 
 /**
  * `scripts/audit-drift.mjs`, the `scan` job's dependency-audit entry point
@@ -97,7 +98,7 @@ function newRepo(options: {
   const dir = mkdtempSync(join(tmpdir(), 'mpgm-audit-'));
   tempDirs.push(dir);
   const run = (args: string[]): void => {
-    execFileSync('git', args, { cwd: dir });
+    execFileSync('git', args, { cwd: dir, env: fixtureGitEnv() });
   };
   run(['init', '--initial-branch=main']);
   run(['config', 'user.email', 'test@example.com']);

@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { fixtureGitEnv } from '../test/git-fixture-env.js';
 import {
   WorktreeError,
   WorktreeManager,
@@ -13,7 +14,11 @@ import {
 const tempDirs: string[] = [];
 
 function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', [...args], {
+    cwd,
+    encoding: 'utf8',
+    env: fixtureGitEnv(),
+  }).trim();
 }
 
 function newRepo(): string {

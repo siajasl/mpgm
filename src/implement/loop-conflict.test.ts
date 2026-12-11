@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MEMORY } from '../database.js';
+import { fixtureGitEnv } from '../test/git-fixture-env.js';
 import { kernelRegistry } from '../event/catalog.js';
 import { EventLog } from '../event/store.js';
 import type {
@@ -45,7 +46,11 @@ const GREEN: CheckRun[] = [
 const tempDirs: string[] = [];
 
 function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+  return execFileSync('git', [...args], {
+    cwd,
+    encoding: 'utf8',
+    env: fixtureGitEnv(),
+  }).trim();
 }
 
 /** A repo whose PLAN.md carries the same two-line header CLAUDE.md requires. */

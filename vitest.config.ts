@@ -3,6 +3,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['src/**/*.test.ts'],
+    // Isolates every fixture git repository the suite creates from whoever
+    // is running it (T4.3.34) — see the file for why.
+    setupFiles: ['./src/test/setup/disable-global-git-config.ts'],
     /**
      * Wall time, on a machine doing other things.
      *
