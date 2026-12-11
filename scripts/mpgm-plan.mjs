@@ -3364,6 +3364,48 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['IMP-1', 'ORC-5', 'OBS-1'],
             },
+            {
+              id: 'T4.3.34',
+              title:
+                "Test fixtures inherit the operator's commit signing, so " +
+                'the suite fails and a review session runs out of wall ' +
+                'clock on a host that signs commits',
+              completionCriteria: [
+                'No test that creates a git repository depends on the git ' +
+                  'configuration of whoever runs it. Today ten test files ' +
+                  'commit into fixture repositories without turning signing ' +
+                  'off -- src/trace/index.test.ts and, under src/implement/, ' +
+                  'loop-control, merge, loop-conflict, audit-drift-script, ' +
+                  'loop-implementer-ref, rework, loop-checks-poll, worktree ' +
+                  'and loop-progress -- so on a host with a global ' +
+                  '`commit.gpgsign=true` every fixture commit goes through ' +
+                  'gpg. Under load gpg fails with "gpg: signing failed: ' +
+                  'Cannot allocate memory". The reviews of T4.3.28 (seq ' +
+                  '27825: 6 failures inside `newRepo()`) and T4.3.31 (seq ' +
+                  '28247: 16 failures) each spent effort proving those ' +
+                  "failures environmental, and T4.3.31's second review " +
+                  'exhausted its 1800s wall-clock budget (seq 28280) ' +
+                  're-running the suite without giving a verdict. Found by ' +
+                  'those runs, not supposed. Five files already isolate ' +
+                  'themselves, two different ways (`git config commit.gpgsign ' +
+                  'false`, or `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` set to ' +
+                  '/dev/null); the change picks one, says why, and applies it ' +
+                  'to every fixture that commits.',
+                'The isolation is enforced rather than remembered: a test ' +
+                  'fails when a fixture repository would inherit signing (or ' +
+                  'global configuration at all), so the next test file to ' +
+                  'call `git commit` cannot reintroduce the dependency ' +
+                  'unnoticed. That test is shown to fail with the isolation ' +
+                  'removed (CONV-6).',
+                'It must not weaken what holds: no test is skipped, retried ' +
+                  "or loosened to get past a signing failure; the operator's " +
+                  'own git configuration is never written by the suite; and ' +
+                  'commits the loop makes in real worktrees still follow the ' +
+                  "operator's configuration -- only fixtures are isolated.",
+              ],
+              dependsOn: [],
+              tracesTo: ['TST-1', 'TST-6'],
+            },
           ],
         },
       ],
