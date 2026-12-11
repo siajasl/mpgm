@@ -430,55 +430,97 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
     // running this again — the merge itself is a no-op the second time;
     // only the push has anything left to do (CONV-4: the merge redone, not
     // lost, and not doubled either).
-    const head = await git(options.repo, ['rev-parse', 'HEAD']);
+    const trunkHead = await git(options.repo, ['rev-parse', 'HEAD']);
     let commit: string;
-    if (await isAncestor(options.repo, tip, head)) {
-      const own = await isOwnMerge(options.repo, head, tip, options.request.taskId);
-      // Accepting `head` as this call's own merge is only right for the
+    if (await isAncestor(options.repo, tip, trunkHead)) {
+      const own = await isOwnMerge(options.repo, trunkHead, tip, options.request.taskId);
+      // Accepting `trunkHead` as this call's own merge is only right for the
       // redo — a merge this call made locally whose push then failed — and
       // the criterion names that case precisely as "only when the remote
       // lacks it". `remoteHead` is what the catch-up fetch above just read
-      // from `${remote}/${into}`; if it already carries `head`, whatever is
+      // from `${remote}/${into}`; if it already carries `trunkHead`, whatever is
       // reaching this call did not fail to push (or something else already
       // finished what it started), and accepting it here would claim a push
       // this call never made.
-      const remoteAlreadyHasIt =
-        own && remote !== '' && (await isAncestor(options.repo, head, remoteHead));
+      let remoteAlreadyHasIt = false;
+      if (own && remote !== '') {
+        try {
+          remoteAlreadyHasIt = await isAncestorOrThrow(
+            options.repo,
+            trunkHead,
+            remoteHead,
+          );
+        } catch (cause) {
+          // Fail closed (CONV-4): a git failure here is not evidence the
+          // remote lacks `trunkHead` — reading it that way is exactly how a
+          // merge the remote already carries gets redone, pushed and
+          // recorded a second time under a second `ChangeMerged`.
+          throw new MergeError(
+            `could not tell whether '${remote}/${into}' already carries this task's ` +
+              `own merge of '${options.branch}' (${trunkHead}) or still lacks it, so ` +
+              `whether redoing it here would push and record a second merge for one ` +
+              `the remote may already have could not be decided: ` +
+              (cause instanceof Error ? cause.message : String(cause)) +
+              `. Retry once git can answer.`,
+            { cause },
+          );
+        }
+      }
       if (own && !remoteAlreadyHasIt) {
-        commit = head;
+        commit = trunkHead;
       } else if (remoteAlreadyHasIt) {
         throw new MergeError(
-          `'${options.branch}' (${tip}) is already merged into '${into}' as ${head}, ` +
-            `and '${remote}/${into}' already carries ${head} too, so this is not an ` +
+          `'${options.branch}' (${tip}) is already merged into '${into}' as ${trunkHead}, ` +
+            `and '${remote}/${into}' already carries ${trunkHead} too, so this is not an ` +
             `unpushed merge this call can redo. Record it instead: \`mpgm record-merge ` +
-            `${options.request.taskId} --commit ${head} --by <who>\`.`,
+            `${options.request.taskId} --commit ${trunkHead} --by <who>\`.`,
         );
       } else {
-        // Not this call's merge. `head`'s own second parent, when it has
+        // Not this call's merge. `trunkHead`'s own second parent, when it has
         // one, says which of two things happened: it already carries `tip`
         // as a side branch (merged by hand, or pulled in from a remote
         // someone else pushed to — M4.3's cases B and D), or it does not,
-        // which means `tip` is merely an ancestor of `head` with no merge of
+        // which means `tip` is merely an ancestor of `trunkHead` with no merge of
         // it in sight — the shape a branch with no commits of its own takes,
         // since its tip never diverged from `into` to begin with (case A).
-        // Either way, merging again would make no commit and record `head`
+        // Either way, merging again would make no commit and record `trunkHead`
         // — someone else's commit, or an unrelated one — as this task's
         // merge, so this refuses and names what it found instead of guessing
         // (CONV-4).
-        const secondParent = await git(options.repo, ['rev-parse', `${head}^2`]).catch(
-          () => '',
-        );
+        const secondParent = await git(options.repo, [
+          'rev-parse',
+          `${trunkHead}^2`,
+        ]).catch(() => '');
+        // M4.3's cases B and D part here: case B's merge reached `into` by
+        // way of the remote (pulled from it, or the catch-up fetch above
+        // just brought it in), so `remote/into` already carries `trunkHead`
+        // and `mpgm record-merge` can verify it immediately; case D's merge
+        // was made locally by hand and never pushed, so it does not — and
+        // `verifyOperatorMerge` checks against the *fetched remote* trunk
+        // (T4.2.9/T4.2.10's own fix) and refuses exactly the command this
+        // throws names until that push happens. Say so, rather than sending
+        // the operator to a refusal T4.3.28's own case-D test already builds.
+        const onRemote =
+          secondParent === tip &&
+          remote !== '' &&
+          (await isAncestor(options.repo, trunkHead, remoteHead));
+        const pushFirst =
+          secondParent === tip && remote !== '' && !onRemote
+            ? `push it there first (\`git push ${remote} ${into}\`) — '${remote}/${into}' ` +
+              `does not carry ${trunkHead} yet, and \`mpgm record-merge\` checks against ` +
+              `the fetched remote trunk and refuses until it does, then `
+            : '';
         throw new MergeError(
           secondParent === tip
             ? `'${options.branch}' (${tip}) is already merged into '${into}' as ` +
-                `${head} (its second parent is '${tip}'), but ${head}'s own message ` +
+                `${trunkHead} (its second parent is '${tip}'), but ${trunkHead}'s own message ` +
                 `does not close ${options.request.taskId}, so this call did not make ` +
-                `it. Merging again would make no commit and record ${head} as this ` +
-                `task's merge regardless. Record the merge that actually happened ` +
-                `instead: \`mpgm record-merge ${options.request.taskId} --commit ` +
-                `${head} --by <who>\`.`
+                `it. Merging again would make no commit and record ${trunkHead} as this ` +
+                `task's merge regardless. Record the merge that actually happened instead: ` +
+                `${pushFirst}\`mpgm record-merge ${options.request.taskId} --commit ` +
+                `${trunkHead} --by <who>\`.`
             : `'${options.branch}' (${tip}) is already contained in '${into}' ` +
-                `(reachable from ${head}), but ${head} is not a merge of it, so this ` +
+                `(reachable from ${trunkHead}), but ${trunkHead} is not a merge of it, so this ` +
                 `call made no commit. If '${options.branch}' added no commits of its ` +
                 `own beyond '${into}', there is nothing to merge; if it was merged ` +
                 `somewhere further back in '${into}''s history, find that commit and ` +
@@ -542,8 +584,8 @@ export async function mergeChange(options: MergeChangeOptions): Promise<MergeRes
       const secondParent = await git(options.repo, ['rev-parse', `${after}^2`]).catch(
         () => '',
       );
-      if (after === head || secondParent !== tip) {
-        const unchanged = after === head ? ' (unchanged)' : '';
+      if (after === trunkHead || secondParent !== tip) {
+        const unchanged = after === trunkHead ? ' (unchanged)' : '';
         const wrongParent =
           secondParent !== tip && secondParent !== ''
             ? `, whose second parent is ${secondParent}, not '${tip}'`
@@ -784,7 +826,26 @@ async function tieToTask(
   };
 }
 
-/** Whether `ancestor` is reachable from `descendant`. */
+/**
+ * Whether `ancestor` is reachable from `descendant` — reading every git
+ * failure as `false`, including the ones git cannot actually answer (a bad
+ * object, a lock, the out-of-memory git failures this host produces under
+ * load), not only a real "no".
+ *
+ * Safe for each of this function's own callers, said explicitly rather than
+ * left for a reader to assume, because the next one need not be: `perform`'s
+ * own `tip`/`trunkHead` check falls through to an actual `git merge --no-ff`
+ * whose own outcome is checked afterwards (`after === trunkHead` /
+ * `secondParent !== tip`) before anything is recorded, so a wrong `false`
+ * here costs nothing but a merge attempt that answers "Already up to date";
+ * `tieToTask` and `verifyOperatorMerge`'s own containment check both read
+ * `false` as grounds to refuse an operator's claim, the fail-closed side
+ * already (CONV-4). `remoteAlreadyHasIt`, in `perform` below, is the one
+ * caller where `false` is read as *permission* — "the remote lacks it, so
+ * this is the redo" — and reading "git could not answer" that way would push
+ * and record a second `ChangeMerged` for a merge the remote may already
+ * carry. {@link isAncestorOrThrow} exists for that call alone.
+ */
 async function isAncestor(
   repo: string,
   ancestor: string,
@@ -795,6 +856,36 @@ async function isAncestor(
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Whether `ancestor` is reachable from `descendant`, telling "no" apart from
+ * "git could not answer": `git merge-base --is-ancestor` itself draws this
+ * line in its exit code, exiting `1` for a real "not an ancestor" and
+ * anything else — `128` for a bad object, a lock held by another process, or
+ * the out-of-memory failures this host's own git produces under load — for a
+ * failure it cannot answer at all. Only the first is swallowed to `false`
+ * here; the second is rethrown, for `remoteAlreadyHasIt` (`perform`, below)
+ * to turn into a `MergeError` rather than read as "the remote lacks it" —
+ * which would push and record a second `ChangeMerged` for a merge the remote
+ * may already carry, the permit-on-ambiguity T4.3.28's own rework argued
+ * against for the pre-merge check (CONV-4).
+ */
+async function isAncestorOrThrow(
+  repo: string,
+  ancestor: string,
+  descendant: string,
+): Promise<boolean> {
+  try {
+    await git(repo, ['merge-base', '--is-ancestor', ancestor, descendant]);
+    return true;
+  } catch (cause) {
+    const code = (cause as { readonly code?: unknown }).code;
+    if (code === 1) {
+      return false;
+    }
+    throw cause;
   }
 }
 
