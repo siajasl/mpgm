@@ -1648,6 +1648,129 @@ describe('supersede', () => {
 });
 
 /**
+ * `mpgm status` reporting a redirect note's liveness (T4.3.29, HIL-3,
+ * OBS-3). Before this task, the printed line carried only the note and the
+ * seq it was recorded at, identically whether a session had already read it
+ * or not — the gap the independent review that approved T4.3.27 (c82bf27)
+ * found. These exercise the real `status` command's redirect line directly,
+ * appending events by hand (the same pattern `recordMerge`'s own
+ * `abandonedOnReviewBudget` above uses) rather than through a live
+ * `implement` run, since the loop's own behaviour is `loop-conflict.test.ts`'s
+ * job to cover.
+ */
+describe('status — redirect note liveness (T4.3.29)', () => {
+  function withRedirect(
+    root: string,
+    extra: readonly { readonly dispatchedId: string }[],
+  ): void {
+    const db = openDatabase(join(root, '.mpgm', 'state.db'));
+    try {
+      const log = EventLog.attach(db, { registry: kernelRegistry() });
+      log.appendMany([
+        { runId: 'r1', type: 'RunStarted', payload: { project: root, operator: 'op' } },
+        {
+          runId: 'r1',
+          type: 'TaskDispatched',
+          payload: { taskId: 'T1', role: 'implementer', model: 'claude' },
+        },
+        {
+          runId: 'r1',
+          type: 'OperatorIntervened',
+          payload: {
+            action: 'redirect',
+            taskId: 'T1',
+            detail: 'use retries, not a timeout',
+          },
+        },
+      ]);
+      for (const { dispatchedId } of extra) {
+        log.append({
+          runId: 'r1',
+          type: 'TaskDispatched',
+          payload: { taskId: dispatchedId, role: 'implementer', model: 'claude' },
+        });
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  it('reports a freshly recorded redirect as still standing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mpgm-status-redirect-'));
+    withRedirect(root, []);
+
+    const writes: string[] = [];
+    const result = status(newContext(root, writes), 'r1');
+
+    expect(result.ok).toBe(true);
+    const line = writes
+      .join('\n')
+      .split('\n')
+      .find((l) => l.includes('redirected:'));
+    expect(line).toBe(
+      '  redirected: T1 — use retries, not a timeout (seq 3, note still standing)',
+    );
+  });
+
+  it('names the dispatch that already read it, once one has run', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mpgm-status-redirect-'));
+    // The implementing session dispatched for T1 after the redirect: the one
+    // kind of dispatch the note is actually addressed to.
+    withRedirect(root, [{ dispatchedId: 'T1' }]);
+
+    const writes: string[] = [];
+    const result = status(newContext(root, writes), 'r1');
+
+    expect(result.ok).toBe(true);
+    const line = writes
+      .join('\n')
+      .split('\n')
+      .find((l) => l.includes('redirected:'));
+    expect(line).toBe(
+      '  redirected: T1 — use retries, not a timeout (seq 3, note already read by T1 (dispatched seq 4))',
+    );
+  });
+
+  // CONV-6: fails against the pre-T4.3.29 rule, which counted the trunk
+  // catch-up conflict resolver's own dispatch as a read — the note an
+  // operator wrote for the implementer would have shown as already spent by
+  // a session that never did the task's own feature work.
+  it('does not count the trunk catch-up conflict resolver as having read it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mpgm-status-redirect-'));
+    withRedirect(root, [{ dispatchedId: 'T1-catchup' }]);
+
+    const writes: string[] = [];
+    const result = status(newContext(root, writes), 'r1');
+
+    expect(result.ok).toBe(true);
+    const line = writes
+      .join('\n')
+      .split('\n')
+      .find((l) => l.includes('redirected:'));
+    expect(line).toBe(
+      '  redirected: T1 — use retries, not a timeout (seq 3, note still standing)',
+    );
+  });
+
+  it('does not count a review dispatch as having read it either', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mpgm-status-redirect-'));
+    withRedirect(root, [{ dispatchedId: 'T1-review' }]);
+
+    const writes: string[] = [];
+    const result = status(newContext(root, writes), 'r1');
+
+    expect(result.ok).toBe(true);
+    const line = writes
+      .join('\n')
+      .split('\n')
+      .find((l) => l.includes('redirected:'));
+    expect(line).toBe(
+      '  redirected: T1 — use retries, not a timeout (seq 3, note still standing)',
+    );
+  });
+});
+
+/**
  * `status --metrics` (T4.2.1, OBS-2) — exercises `formatMetric` (`./commands.ts`)
  * through the real `status` command rather than as an unexported helper, the
  * way `scripts/demo/cli-e2e.mjs` only ever asserts on shape (`/role \S+:

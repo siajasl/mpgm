@@ -217,6 +217,86 @@ class ResolvesHeaderConflict implements AgentSessionProvider {
 }
 
 /**
+ * Resolves the same header conflict as `ResolvesHeaderConflict`, but checks
+ * who actually sees an operator's redirect note along the way (T4.3.29): the
+ * trunk catch-up conflict resolver — dispatched under `${task.id}-catchup`,
+ * before the implementing session ever runs — must not see it, and the
+ * implementing session that follows it must.
+ */
+class ResolvesHeaderConflictCheckingRedirect implements AgentSessionProvider {
+  readonly requests: SessionRequest[] = [];
+  #calls = 0;
+
+  constructor(private readonly worktreePath: string) {}
+
+  run(request: SessionRequest): Promise<SessionResult> {
+    this.requests.push(request);
+    this.#calls += 1;
+
+    if (this.#calls === 1) {
+      // The resolve-conflict session, dispatched under `T1-catchup` ahead of
+      // the round loop. A note the operator wrote for the implementer must
+      // not reach it (T4.3.29) — this is the assertion that fails against
+      // the pre-T4.3.29 rule, which counted this dispatch as a read.
+      expect(request.prompt).toContain('merging it conflicts');
+      expect(request.prompt).not.toContain('An operator redirected this task');
+      expect(request.prompt).not.toContain('use retries, not a timeout');
+      writeFileSync(
+        join(this.worktreePath, 'PLAN.md'),
+        ['# PLAN', '', '**Status:** v0.22', '**Upstream:** DESIGN v0.36', ''].join('\n'),
+      );
+      git(this.worktreePath, ['add', 'PLAN.md']);
+      git(this.worktreePath, ['commit', '--no-edit']);
+      const ref = git(this.worktreePath, ['rev-parse', 'HEAD']);
+      return Promise.resolve(
+        scriptedSuccess({
+          ref,
+          summary: 'kept both the Status and Upstream bumps',
+          files: ['PLAN.md'],
+          tests: [],
+          complete: true,
+          remaining: '',
+          deviations: [],
+        }),
+      );
+    }
+
+    if (this.#calls === 2) {
+      // The implementing session, dispatched under the bare task id once the
+      // conflict is behind it — the session the note was actually addressed
+      // to, and the one that must still get it.
+      expect(request.prompt).toContain('An operator redirected this task');
+      expect(request.prompt).toContain('use retries, not a timeout');
+      const ref = git(this.worktreePath, ['rev-parse', 'HEAD']);
+      return Promise.resolve(
+        scriptedSuccess({
+          ref,
+          summary: 'nothing further to do',
+          files: [],
+          tests: [],
+          complete: true,
+          remaining: '',
+          deviations: [],
+        }),
+      );
+    }
+
+    // The review session — never shown the note either way (T4.3.17/27),
+    // unaffected by this task.
+    const ref = git(this.worktreePath, ['rev-parse', 'HEAD']);
+    return Promise.resolve(
+      scriptedSuccess({
+        ref,
+        verdict: 'approve',
+        summary: 'the merge kept both edits',
+        findings: [],
+        deviations: [],
+      }),
+    );
+  }
+}
+
+/**
  * Walks away from the conflict with `git merge --abort` rather than
  * finishing it, and claims success anyway — the shape the reviewer of this
  * task's first attempt measured: `MERGE_HEAD` clears exactly the same way a
@@ -694,6 +774,75 @@ describe('a conflict between a task branch and the trunk (T4.3.9, IMP-1, IMP-4, 
       log.close();
     }
   });
+
+  it(
+    'does not let the trunk catch-up conflict resolver spend a redirect ' +
+      'note written for the implementer (T4.3.29, HIL-3)',
+    async () => {
+      const repo = newRepo();
+      const manager = new WorktreeManager({ repo });
+      const worktree = await manager.acquire('T1');
+      const planPath = join(worktree.path, 'PLAN.md');
+      writeFileSync(
+        planPath,
+        readFileSync(planPath, 'utf8').replace(
+          '**Upstream:** DESIGN v0.35',
+          '**Upstream:** DESIGN v0.36',
+        ),
+      );
+      git(worktree.path, ['add', 'PLAN.md']);
+      git(worktree.path, [
+        'commit',
+        '-m',
+        "the branch's own rework bumps DESIGN to v0.36",
+      ]);
+
+      const trunkPlanPath = join(repo, 'PLAN.md');
+      writeFileSync(
+        trunkPlanPath,
+        readFileSync(trunkPlanPath, 'utf8').replace(
+          '**Status:** v0.21',
+          '**Status:** v0.22',
+        ),
+      );
+      git(repo, ['add', 'PLAN.md']);
+      git(repo, ['commit', '-m', 'a filing bumps PLAN.md to v0.22']);
+
+      const provider = new ResolvesHeaderConflictCheckingRedirect(worktree.path);
+      const log = openLog();
+      // Recorded before `implementTask` ever runs — a re-run's own
+      // catch-up conflicting is exactly the window this task names: the
+      // resolver (`T1-catchup`) is dispatched ahead of the round loop, and
+      // must not be the session that spends this.
+      log.append({
+        runId: 'r',
+        type: 'OperatorIntervened',
+        payload: {
+          action: 'redirect',
+          taskId: 'T1',
+          detail: 'use retries, not a timeout',
+        },
+      });
+
+      try {
+        const result = await implementTask(baseOptions(repo, provider, log));
+
+        expect(result.status).toBe('merged');
+        expect(provider.requests).toHaveLength(3);
+
+        // CONV-6: both assertions inside the provider above already pin the
+        // behaviour per-call; this additionally checks across the whole
+        // run that exactly one request carried the note, and it was the
+        // second (the implementing session), not the first (the resolver).
+        const carriesNote = provider.requests.map((request) =>
+          request.prompt.includes('An operator redirected this task'),
+        );
+        expect(carriesNote).toEqual([false, true, false]);
+      } finally {
+        log.close();
+      }
+    },
+  );
 
   it('still refuses a collision no rule can resolve — two sides changing one line', async () => {
     const repo = newRepo();

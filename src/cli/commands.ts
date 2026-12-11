@@ -19,6 +19,7 @@ import {
 } from '../env/compose-provider.js';
 import { envProvisionContract } from '../env/provision.js';
 import { KERNEL_TASK, kernelRegistry } from '../event/catalog.js';
+import type { StoredEvent } from '../event/envelope.js';
 import { EventLog } from '../event/store.js';
 import { elicit, type OperatorIo } from '../elicit/session.js';
 import { GateManager, gateOracleFromState } from '../gate/manager.js';
@@ -66,6 +67,7 @@ import {
 import { implementTask } from '../implement/loop.js';
 import { verifyOperatorMerge } from '../implement/merge.js';
 import { renderProgress } from '../implement/progress.js';
+import { redirectNoteReader } from '../implement/review-budget.js';
 import { targetRefusal, type TargetFacts } from '../implement/target.js';
 import { branchNameFor, WorktreeManager } from '../implement/worktree.js';
 import { planEverDeclared } from '../plan/declared-history.js';
@@ -550,26 +552,49 @@ export function status(
 
       // Surfaced even though `intervene` already checks the id it is given
       // (T4.2.4): a redirect can still name a task correctly and reach
-      // nothing, if the task never runs again before the run ends. An
-      // operator watching only the terminal that issued it would have no way
-      // to tell a note delivered from one still waiting.
+      // nothing, if the task never runs again before the run ends.
       const redirects = Object.entries(current.redirects);
+      // Read once, lazily, and shared with the `--metrics` block below rather
+      // than each re-reading the run's own slice of the log: this run's log
+      // does not change between the two, and a second read would only cost
+      // time for the same answer.
+      let runEvents: readonly StoredEvent[] | undefined;
+      const eventsOfThisRun = (): readonly StoredEvent[] => {
+        runEvents ??= log.read({ runId: current.runId });
+        return runEvents;
+      };
       if (redirects.length > 0) {
         for (const [redirectedTask, redirect] of redirects) {
-          // `seq` reported alongside the note (T4.3.27): the operator sees
-          // since when it has stood, the same fact `redirectNoteIsLive`
-          // (`implement/review-budget.ts`) measures a session's own read
-          // against — this line does not say whether it has already been
-          // read, only when it was written.
+          // Computed with `redirectNoteReader`, the same rule
+          // `redirectNoteIsLive` (`implement/review-budget.ts`) is built from
+          // — not a second rule here — rather than merely printing `seq` and
+          // leaving the operator to guess: since T4.3.27 made a note expire
+          // on its first read, printing only when it was written no longer
+          // says whether it is still standing, the gap the independent
+          // review that approved T4.3.27 (c82bf27) found. Naming the
+          // dispatch that read it also answers T4.3.29's harder question: if
+          // the trunk catch-up conflict resolver had spent it, this is where
+          // an operator would see that instead of the implementing session
+          // they wrote it for — which is why it no longer does (T4.3.29,
+          // `implement/review-budget.ts`'s own doc on `redirectNoteIsLive`).
+          const reader = redirectNoteReader(
+            eventsOfThisRun(),
+            current.runId,
+            redirectedTask,
+            redirect.seq,
+          );
+          const noteStatus =
+            reader === undefined
+              ? 'note still standing'
+              : `note already read by ${reader.dispatchedId} (dispatched seq ${String(reader.seq)})`;
           context.write(
-            `  redirected: ${redirectedTask} — ${redirect.detail} (seq ${String(redirect.seq)})`,
+            `  redirected: ${redirectedTask} — ${redirect.detail} (seq ${String(redirect.seq)}, ${noteStatus})`,
           );
         }
       }
 
       if (options.metrics === true) {
-        const runEvents = log.read({ runId: current.runId });
-        const report = computeRunMetrics(current, runEvents);
+        const report = computeRunMetrics(current, eventsOfThisRun());
         context.write('  metrics:');
         context.write(formatMetric('run', report.overall));
         for (const [phase, metric] of Object.entries(report.byPhase)) {
@@ -578,7 +603,7 @@ export function status(
         for (const [role, metric] of Object.entries(report.byRole)) {
           context.write(formatMetric(`role ${role}`, metric));
         }
-        context.write(formatOverhead(computeHarnessOverhead(current, runEvents)));
+        context.write(formatOverhead(computeHarnessOverhead(current, eventsOfThisRun())));
       }
 
       if (options.rates === true) {
@@ -737,10 +762,13 @@ export async function serve(
  * its own — `mpgm implement <task>` is what dispatches one, named, every
  * time, and a blocked task was already the operator's to reissue that
  * command against before this task existed. What redirecting changes is
- * what the first *non-review* session dispatched for the task after this
- * call is told — a review is never shown the note, and once that first
- * non-review session has run, no later session under the same task is
- * either (`redirectNoteIsLive`, `implement/review-budget.ts`, T4.3.27): a
+ * what the first session dispatched for the task after this call, that is
+ * neither a review nor the trunk catch-up conflict resolver, is told — a
+ * review is never shown the note, nor is the resolver (T4.3.29: it runs
+ * under the implementer's role but on a conflict-reconciliation prompt that
+ * is not the task's feature work the note is about), and once that first
+ * eligible session has run, no later session under the same task is either
+ * (`redirectNoteIsLive`, `implement/review-budget.ts`, T4.3.27, T4.3.29): a
  * note is addressed to the implementer for one session, not standing
  * instruction for the rest of the task, and the one logged example of it
  * read as the latter cost a review round and a rework round that made no

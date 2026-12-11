@@ -655,16 +655,18 @@ export async function implementTask(options: ImplementOptions): Promise<Implemen
     // §4.4 `redirect <task>`), so it is what every dispatch under this task
     // reads the note back under, whichever kind of session it is.
     //
-    // `redirectNoteIsLive` (T4.3.27) decides whether *this* session is still
-    // the one that note is for: a note is addressed to the implementer, not
-    // to the review that later judges what it produced (`kind === 'review'`
-    // never reads it, regardless of timing), and for every other kind it is
-    // read back only until the first such session dispatched since the
-    // redirect landed — the same single read the 2026-11-23 incident this
-    // task closes shows an unbounded note does not stop at on its own: a
-    // rework round re-read "make no other change" off a note nothing had
-    // retired, after a review the note was never shown to had already
-    // rejected the commit it was written for.
+    // `redirectNoteIsLive` (T4.3.27, T4.3.29) decides whether *this* session
+    // is still the one that note is for: a note is addressed to the
+    // implementer, not to the review that later judges what it produced nor
+    // to the trunk catch-up conflict resolver `catchUpAndResolve` dispatches
+    // below before this round loop ever runs (`kind === 'review'` and `kind
+    // === 'resolve-conflict'` never read it, regardless of timing), and for
+    // every other kind it is read back only until the first such session
+    // dispatched since the redirect landed — the same single read the
+    // 2026-11-23 incident this task closes shows an unbounded note does not
+    // stop at on its own: a rework round re-read "make no other change" off
+    // a note nothing had retired, after a review the note was never shown to
+    // had already rejected the commit it was written for.
     const redirect = redirectNoteFor(state, runId, task.id);
     const note =
       redirect !== undefined &&
