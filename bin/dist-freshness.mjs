@@ -131,10 +131,11 @@
  * fix, then the process continues — it is not silent, only not fatal.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeSourceFingerprint } from './source-fingerprint.mjs';
+import { writeStderr } from './stderr-writer.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -210,17 +211,20 @@ function recordedBuildInfo() {
   };
 }
 
-// `writeSync` rather than `process.stderr.write` below, in both `refuse`
-// and the exempt-verb warning (T4.3.25 rework, finding 3): a piped stderr
+// `writeStderr` (`./stderr-writer.mjs`) rather than `writeSync` or
+// `process.stderr.write` directly below, in both `refuse` and the
+// exempt-verb warning (T4.3.25 rework, finding 3; T4.3.31): a piped stderr
 // is written asynchronously on macOS, and neither `process.exit(1)` nor the
-// normal continuation that follows the warning waits for that write to
-// land, so a refusal — or a warning an operator needs to see before acting
-// — from a process spawned with piped stderr could be lost. A synchronous
-// write to fd 2 cannot be dropped that way.
+// normal continuation that follows a warning waits for that write to land,
+// so a message from a process spawned with piped stderr could be lost. A
+// synchronous write to fd 2 cannot be dropped that way — except that
+// `writeSync` on a non-blocking pipe can itself raise `EAGAIN`, which
+// `writeStderr` retries through rather than letting escape uncaught; see
+// that module's doc for why it is pulled out and what an unresolved failure
+// does (nothing — it changes neither verdict reached here).
 
 function refuse(reason) {
-  writeSync(
-    2,
+  writeStderr(
     `dist/ is stale: ${reason}.\n` +
       `Run 'npm run build' before running this command (T4.3.25).\n`,
   );
@@ -302,9 +306,11 @@ if (reason !== undefined) {
   } else {
     // Not silent, only not fatal: the operator still needs to know, and
     // still needs the fix named (CONV-3), but this verb must reach a
-    // running task regardless (HIL-3) — see the module doc for why.
-    writeSync(
-      2,
+    // running task regardless (HIL-3) — see the module doc for why. Goes
+    // through `writeStderr`, not `writeSync` directly (T4.3.31): an
+    // uncaught `EAGAIN` here used to kill the very invocation this
+    // exemption exists to let through.
+    writeStderr(
       `dist/ is stale: ${reason}. Running '${verb}' anyway because mpgm's operator control verbs ` +
         `(pause, kill, redirect, status) must always be able to reach a running task; run 'npm run build' when it is safe to.\n`,
     );

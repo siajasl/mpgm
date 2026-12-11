@@ -302,6 +302,157 @@ describe('a ref the implementing session reported, not read from the worktree (T
         // This is not a build failure and CI was never asked about it — the
         // refusal must not read as CI being unreachable (review finding).
         expect(result.reason ?? '').not.toContain('CI could not be reached');
+        // `otherCommit` really is not on the branch at all — the narrower
+        // "older commit still on it" claim (T4.3.31) must not be made here.
+        expect(result.reason ?? '').toContain('not on');
+        expect(result.reason ?? '').toContain('at all');
+        expect(result.reason ?? '').not.toContain('older commit still on');
+      } finally {
+        log.close();
+      }
+    },
+  );
+
+  it(
+    'names an older commit on the branch as such, not as one the branch is ' +
+      'not on, when the implementing session committed twice and reported ' +
+      'the first (T4.3.31)',
+    async () => {
+      // T4.3.26's own refusal says only "does not name the tip", which is
+      // true of both a commit the branch was never on and an older commit
+      // still sitting on it — this drives the second shape, which the
+      // unmodified wording misreports as the first.
+      const repo = newRepo();
+      const worktrees = new WorktreeManager({ repo });
+      let firstCommit = '';
+      let secondCommit = '';
+
+      // A session that commits twice but reports only the first — read from
+      // git at the moment `run` executes, which is the only way `ref` can
+      // name a real, already-superseded commit rather than a literal baked
+      // in before either commit exists.
+      const provider: AgentSessionProvider = {
+        run(): Promise<SessionResult> {
+          const path = worktrees.pathFor('T1');
+          writeFileSync(join(path, 'feature.txt'), 'first half\n');
+          git(path, ['add', '--all']);
+          git(path, ['commit', '-m', 'first half']);
+          firstCommit = git(path, ['rev-parse', 'HEAD']);
+          writeFileSync(join(path, 'feature.txt'), 'first half, second half\n');
+          git(path, ['add', '--all']);
+          git(path, ['commit', '-m', 'second half']);
+          secondCommit = git(path, ['rev-parse', 'HEAD']);
+          return Promise.resolve(
+            scriptedSuccess({
+              ref: firstCommit,
+              summary: 'done',
+              files: ['feature.txt'],
+              tests: [],
+              complete: true,
+              remaining: '',
+              deviations: [],
+            }),
+          );
+        },
+      };
+      const log = openLog();
+      let checksCalls = 0;
+
+      try {
+        const result = await implementTask({
+          ...baseOptions(repo, provider, log),
+          worktrees,
+          checks: (ref: string) => {
+            checksCalls += 1;
+            return Promise.resolve(mergeVerdict({ ref, runs: GREEN }));
+          },
+        });
+
+        expect(result.status).toBe('blocked');
+        expect(checksCalls).toBe(0);
+        expect(result.reason ?? '').toContain(firstCommit);
+        expect(result.reason ?? '').toContain(secondCommit);
+        // The corrected claim: an older commit still on the branch, not one
+        // the branch was never on.
+        expect(result.reason ?? '').toContain('older commit still on');
+        expect(result.reason ?? '').not.toContain('not on');
+      } finally {
+        log.close();
+      }
+    },
+  );
+
+  it.each([
+    [
+      'mergeBase cannot place the ref',
+      (): Promise<string | undefined> => Promise.resolve(undefined),
+    ],
+    [
+      'the git call behind mergeBase fails outright',
+      (): Promise<string | undefined> =>
+        Promise.reject(new Error('git worktree list --porcelain failed')),
+    ],
+  ])(
+    'claims only that it could not place the ref, and still refuses rather than throwing, ' +
+      'when %s (T4.3.31)',
+    async (_label, answer) => {
+      // The third answer the ancestry probe can give. The two cases above
+      // used to collapse into the strongest available phrasing ("a commit
+      // not on the branch at all") or, for the rejection, into an exception
+      // thrown out of the one `catch` whose job is to produce a diagnostic
+      // — both unchecked claims of exactly the kind T4.3.26's review found.
+      const repo = newRepo();
+      class UnplaceableWorktrees extends WorktreeManager {
+        override mergeBase(): Promise<string | undefined> {
+          return answer();
+        }
+      }
+      const worktrees = new UnplaceableWorktrees({ repo });
+      let firstCommit = '';
+
+      const provider: AgentSessionProvider = {
+        run(): Promise<SessionResult> {
+          const path = worktrees.pathFor('T1');
+          writeFileSync(join(path, 'feature.txt'), 'first half\n');
+          git(path, ['add', '--all']);
+          git(path, ['commit', '-m', 'first half']);
+          firstCommit = git(path, ['rev-parse', 'HEAD']);
+          writeFileSync(join(path, 'feature.txt'), 'first half, second half\n');
+          git(path, ['add', '--all']);
+          git(path, ['commit', '-m', 'second half']);
+          return Promise.resolve(
+            scriptedSuccess({
+              ref: firstCommit,
+              summary: 'done',
+              files: ['feature.txt'],
+              tests: [],
+              complete: true,
+              remaining: '',
+              deviations: [],
+            }),
+          );
+        },
+      };
+      const log = openLog();
+      let checksCalls = 0;
+
+      try {
+        const result = await implementTask({
+          ...baseOptions(repo, provider, log),
+          worktrees,
+          checks: (ref: string) => {
+            checksCalls += 1;
+            return Promise.resolve(mergeVerdict({ ref, runs: GREEN }));
+          },
+        });
+
+        expect(result.status).toBe('blocked');
+        expect(checksCalls).toBe(0);
+        expect(result.reason ?? '').toContain('is not the tip');
+        expect(result.reason ?? '').toContain('could not place');
+        // Neither of the two claims the probe did not establish.
+        expect(result.reason ?? '').not.toContain('older commit still on');
+        expect(result.reason ?? '').not.toContain('at all.');
       } finally {
         log.close();
       }
