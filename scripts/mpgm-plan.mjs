@@ -3458,6 +3458,57 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['IMP-2', 'HIL-3', 'MNT-4'],
             },
+            {
+              id: 'T4.3.36',
+              title:
+                "The demo scripts still commit through the operator's " +
+                'signing, and the suite documents two fixture isolation ' +
+                'mechanisms where T4.3.34 chose one',
+              completionCriteria: [
+                'No verification demo that creates a git repository depends ' +
+                  'on the git configuration of whoever runs it. T4.3.34 ' +
+                  'isolated the vitest suite through a setupFiles entry, but ' +
+                  'the demo scripts CI and `npm run check` run still `git ' +
+                  'init` and `git commit` into fixture workspaces with no ' +
+                  'isolation: scripts/demo/cli-e2e.mjs (four sites), ' +
+                  'trace-queries.mjs, switchover.mjs (two sites) and the four ' +
+                  '*-phase.mjs scripts. On a host with a global ' +
+                  '`commit.gpgsign=true` those commits still go through gpg ' +
+                  'and can fail with "Cannot allocate memory" under load. The ' +
+                  'demos pass GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM as ' +
+                  '/dev/null to their fixture git calls through one shared ' +
+                  'helper. Found by the review that approved T4.3.34 (seq ' +
+                  '28634, 9d3ccd1), not supposed.',
+                'One fixture isolation mechanism is documented as the one ' +
+                  'to copy. The per-fixture `git config commit.gpgsign false` ' +
+                  'calls and their comments in ' +
+                  'src/implement/dist-freshness.test.ts, ' +
+                  'src/plan/declared-history.test.ts, ' +
+                  'src/cli/commands.test.ts (two sites) and ' +
+                  'src/test/nfr-provider.test.ts still describe themselves as ' +
+                  'how the suite stays host-independent; they are removed, or ' +
+                  'their comments point at ' +
+                  'src/test/setup/disable-global-git-config.ts as the ' +
+                  'standard and say why they remain.',
+                'The test-only setup module is not shipped: ' +
+                  'src/test/setup/disable-global-git-config.ts rewrites its ' +
+                  "importer's GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM on " +
+                  'import, and tsconfig.build.json excludes only *.test.ts, ' +
+                  'so it is emitted to dist/. It is excluded from the build, ' +
+                  'or its doc says why shipping it is acceptable. And the ' +
+                  'negative case in src/test/git-fixture-isolation.test.ts no ' +
+                  'longer depends on the temp directory permitting execution: ' +
+                  "it asserts git's own wording, or reports an unusable " +
+                  'environment rather than a product failure.',
+                'It must not weaken what T4.3.34 holds: every vitest ' +
+                  'fixture stays isolated from global git configuration; the ' +
+                  'isolation test still fails when the isolation is removed; ' +
+                  "the operator's own git configuration is never written; " +
+                  'commits the loop makes in real worktrees still follow it.',
+              ],
+              dependsOn: [],
+              tracesTo: ['TST-1', 'TST-6'],
+            },
           ],
         },
       ],
