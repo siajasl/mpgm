@@ -3548,6 +3548,50 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['IMP-1', 'ORC-5', 'OBS-1'],
             },
+            {
+              id: 'T4.3.38',
+              title:
+                "The resolver's exemption from spending a redirect note " +
+                'rests on two literal suffixes, and status calls an inert ' +
+                'note on a merged task standing',
+              completionCriteria: [
+                'Whether a dispatch is a trunk catch-up resolver is decided ' +
+                  'from one source. Today `isResolveConflictDispatchId` ' +
+                  '(src/implement/review-budget.ts) matches two literals, ' +
+                  '`${taskId}-catchup` and `${taskId}-catchup-2`, while ' +
+                  '`catchUpAndResolve` (src/implement/loop.ts) takes any ' +
+                  '`resolveSuffix` and builds `${task.id}-${resolveSuffix}`. ' +
+                  'A third call site or a renamed suffix silently brings back ' +
+                  'what T4.3.29 closed -- the resolver spending an ' +
+                  "implementer's note -- and no test fails. " +
+                  'src/state/overhead.ts already uses the broader ' +
+                  '`-catchup(-\\d+)?$`, so the codebase holds two notions of a ' +
+                  'catch-up dispatch id. The suffixes and the predicate come ' +
+                  'from one definition, or a test asserts every suffix ' +
+                  '`catchUpAndResolve` is called with is matched. Found by ' +
+                  'the review that approved T4.3.29 (seq 28927, 9ef94f7), not ' +
+                  'supposed.',
+                '`mpgm status` does not call a note standing when nothing ' +
+                  "will read it. Today 'note still standing' " +
+                  '(src/cli/commands.ts) is printed for any redirect no ' +
+                  'eligible dispatch has followed, including one on a task ' +
+                  'the run has already merged, where ' +
+                  "`changeMergedByOperator`'s own doc (src/event/catalog.ts) " +
+                  'says the note is inert. Either the line says only what is ' +
+                  'known ("not yet read"), or a third state reports the note ' +
+                  'inert when its task has merged.',
+                '`redirectNoteReader` (src/implement/review-budget.ts) ' +
+                  'states that it needs events in seq order, or selects the ' +
+                  'lowest-seq match rather than the first encountered, so the ' +
+                  'dispatch id status prints stays right for the next caller.',
+                'It must not weaken what T4.3.29 holds: the catch-up ' +
+                  'resolver still never spends a note; review sessions still ' +
+                  "never read one; the loop's dispatch guard and `mpgm " +
+                  'status` still read the same rule.',
+              ],
+              dependsOn: [],
+              tracesTo: ['HIL-3', 'OBS-3'],
+            },
           ],
         },
       ],
