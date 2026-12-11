@@ -3509,6 +3509,45 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['TST-1', 'TST-6'],
             },
+            {
+              id: 'T4.3.37',
+              title:
+                "mergeChange's refusal names a record-merge that refuses on " +
+                "a non-main trunk, and isAncestor's caller list misses the " +
+                'caller added beside it',
+              completionCriteria: [
+                'A refusal from `mergeChange` that names `mpgm ' +
+                  'record-merge` names it for the trunk this merge targets. ' +
+                  'Today the case B/D refusal in src/implement/merge.ts names ' +
+                  '`mpgm record-merge <task> --commit <sha> --by <who>` with ' +
+                  'no `--into`, though `into` is operator-settable (`mpgm ' +
+                  'implement --into <x>`, src/cli/main.ts) and `recordMerge` ' +
+                  "defaults it to 'main' (src/cli/commands.ts) before " +
+                  '`verifyOperatorMerge` checks reachability from ' +
+                  '`<remote>/<into>`. On a non-main trunk the operator is ' +
+                  'sent to a command that refuses with "not reachable from ' +
+                  "'origin/main' after fetching it\" -- the defect T4.3.33 " +
+                  'closed, in the configuration it did not test. The named ' +
+                  'invocation carries `--into <into>` when it is not the ' +
+                  'default, and a test drives a non-main trunk. Found by the ' +
+                  'review that approved T4.3.33 (seq 28762, afe1cc4), not ' +
+                  'supposed.',
+                "`isAncestor`'s doc in src/implement/merge.ts accounts for " +
+                  'every caller. It enumerates three callers plus ' +
+                  '`remoteAlreadyHasIt`, saying which can read `false` as ' +
+                  'permission, but omits `onRemote`, added in the same ' +
+                  'commit. The enumeration names it and why a permissive ' +
+                  '`false` is tolerable there: it only adds push advice to a ' +
+                  'refusal that happens either way, and that push is a no-op ' +
+                  'if the remote already has the commit.',
+                'It must not weaken what T4.3.33 holds: the local-only ' +
+                  'refusal still names the push before `record-merge`; ' +
+                  '`remoteAlreadyHasIt` still refuses when git cannot answer; ' +
+                  'cases A, B and D still refuse with no `ChangeMerged`.',
+              ],
+              dependsOn: [],
+              tracesTo: ['IMP-1', 'ORC-5', 'OBS-1'],
+            },
           ],
         },
       ],
