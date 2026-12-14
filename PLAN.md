@@ -1,7 +1,7 @@
 # PLAN — mpgm Build Plan
 
 **Status:** v0.49 — T4.3.38 added from the review that approved T4.3.29: the resolver's exemption from spending a redirect note rests on two literal suffixes, and status calls an inert note on a merged task standing · **Owner:** macg@enthropic.io · **Last updated:** 2026-12-11
-**Upstream:** [REQUIREMENTS.md](REQUIREMENTS.md) v0.5 · [DESIGN.md](DESIGN.md) v0.38. Structured per PLN-1: **plan phases → milestones → tasks**; each task is a single unit of work sized for one agent session, with completion criteria. Milestones carry verification demos (PLN-3), not time estimates. Task `traces` cite DESIGN sections/ADRs; requirement coverage flows through them (ART-2).
+**Upstream:** [REQUIREMENTS.md](REQUIREMENTS.md) v0.5 · [DESIGN.md](DESIGN.md) v0.39. Structured per PLN-1: **plan phases → milestones → tasks**; each task is a single unit of work sized for one agent session, with completion criteria. Milestones carry verification demos (PLN-3), not time estimates. Task `traces` cite DESIGN sections/ADRs; requirement coverage flows through them (ART-2).
 
 ## 1. Bootstrap Note
 
