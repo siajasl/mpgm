@@ -329,8 +329,7 @@ function main() {
       // Skip the second audit when the fork point already is the tip — the
       // ordinary case, a branch cut from the trunk's current state — rather
       // than running the identical audit twice for no new information.
-      const tipAdvisories =
-        tipSha === baseSha ? forkAdvisories : trunkAdvisories(tipSha);
+      const tipAdvisories = tipSha === baseSha ? forkAdvisories : trunkAdvisories(tipSha);
       trunk = intersectAdvisories(forkAdvisories, tipAdvisories);
     }
   } catch (error) {
