@@ -10,6 +10,7 @@ import {
   classifyAudit,
   clampSeverityCeiling,
   driftReasons,
+  intersectAdvisories,
   parseNpmAuditAdvisories,
 } from '../dist/implement/audit-drift.js';
 
@@ -75,6 +76,21 @@ import {
  * the same audit against the trunk alone, on a schedule, with no exemption
  * to grant — there is no other branch to blame it on there — so the finding
  * this script let through is exactly the one that job is watching for.
+ *
+ * That job audits the trunk's *live tip*, though, and the fork point this
+ * script compares against is deliberately not the tip (above) — the two can
+ * disagree, and DESIGN §9 decision 16 accepted the gap that opens rather
+ * than closing it: an advisory present at the fork point and already fixed
+ * by the tip was exempted here as drift, and invisible to that job, since
+ * the tip it audits no longer carries it. Answered by neither side (T4.3.18).
+ * The fix is not "compare against the tip instead" — that is exactly the
+ * moving-target comparison the fork point exists to avoid (T4.3.16's second
+ * review) — it is to compare against *both*: `trunkAdvisories` now runs
+ * twice, once at the fork point and once at the tip, and only an advisory in
+ * both ({@link intersectAdvisories}) is drift. One the tip has already fixed
+ * drops out and blocks the branch instead, which is a real answer rather
+ * than a hole, since picking up the trunk's own fix is exactly what resolves
+ * it.
  */
 
 // clampSeverityCeiling both validates (throws on a floor npm audit's own
@@ -217,19 +233,24 @@ function manifestChanged(baseSha) {
 }
 
 /**
- * The trunk's own advisories, read fresh from `baseSha`.
+ * The advisories a trunk commit's own tree carries, read fresh from `sha`.
  *
- * Materializes `baseSha`'s `package.json` and `package-lock.json` into a
+ * Materializes `sha`'s `package.json` and `package-lock.json` into a
  * throwaway directory and audits *that* — `--package-lock-only` so npm does
  * not expect a `node_modules` to exist there, which it never will. Nothing
  * this branch controls feeds this: the two files come from `git show
- * baseSha:<path>`, not from anything in this checkout's working tree.
+ * sha:<path>`, not from anything in this checkout's working tree.
+ *
+ * Called twice per run (T4.3.18): once with the fork point, once with the
+ * trunk's live tip, so the two can be intersected before either is handed to
+ * `classifyAudit` as `trunk` — see the module doc above for why neither
+ * alone is enough.
  */
-function trunkAdvisories(baseSha) {
+function trunkAdvisories(sha) {
   const dir = mkdtempSync(join(tmpdir(), 'mpgm-audit-trunk-'));
   try {
     for (const file of ['package.json', 'package-lock.json']) {
-      writeFileSync(join(dir, file), git(['show', `${baseSha}:${file}`]));
+      writeFileSync(join(dir, file), git(['show', `${sha}:${file}`]));
     }
     const raw = npmAuditJson(dir, ['--package-lock-only']);
     return parseNpmAuditAdvisories(raw, { minSeverity: MIN_SEVERITY });
@@ -295,17 +316,33 @@ function main() {
           'exactly the diff that can introduce a finding, so no exemption applies.',
       );
     } else {
-      trunk = trunkAdvisories(baseSha);
+      // T4.3.18: the fork point alone is not "the trunk" any more — an
+      // advisory it carried can already be fixed by the time this runs,
+      // and the scheduled trunk-only job audits the tip, not the fork
+      // point, so a fork-point-only exemption would be answered by neither
+      // side. Resolving the tip through `TRUNK_REF` itself (the same
+      // constant `resolveBase` checked containment against above, never
+      // `process.env`) keeps this branch's own diff from being able to move
+      // what "the tip" means here, same reasoning as `TRUNK_REF` generally.
+      const tipSha = git(['rev-parse', TRUNK_REF]);
+      const forkAdvisories = trunkAdvisories(baseSha);
+      // Skip the second audit when the fork point already is the tip — the
+      // ordinary case, a branch cut from the trunk's current state — rather
+      // than running the identical audit twice for no new information.
+      const tipAdvisories =
+        tipSha === baseSha ? forkAdvisories : trunkAdvisories(tipSha);
+      trunk = intersectAdvisories(forkAdvisories, tipAdvisories);
     }
   } catch (error) {
     // Fail closed (CONV-4): anything that stops this run from being eligible
     // for an exemption at all — the fork point resolves to `HEAD` itself or
     // is not contained in `TRUNK_REF`'s own history (`resolveBase`), the
-    // candidate ref does not resolve, `git show` cannot find a file there,
-    // or the trunk's own audit cannot be run — is treated the same as "this
-    // branch touched the manifest": no exemption, every advisory this
-    // branch's own audit reports blocks, exactly today's behaviour. Guessing
-    // an exemption here is how a real finding would merge past this check.
+    // candidate ref does not resolve, `TRUNK_REF` itself cannot be resolved
+    // to a tip commit, `git show` cannot find a file at either commit, or
+    // either audit cannot be run — is treated the same as "this branch
+    // touched the manifest": no exemption, every advisory this branch's own
+    // audit reports blocks, exactly today's behaviour. Guessing an exemption
+    // here is how a real finding would merge past this check.
     console.error(
       `no drift exemption for this run: ${error.message}\n` +
         `Granting none — every advisory below blocks.`,

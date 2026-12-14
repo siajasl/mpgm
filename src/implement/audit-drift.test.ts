@@ -4,6 +4,7 @@ import {
   classifyAudit,
   clampSeverityCeiling,
   driftReasons,
+  intersectAdvisories,
   meetsSeverity,
   parseNpmAuditAdvisories,
   type Advisory,
@@ -107,6 +108,37 @@ describe('classifyAudit', () => {
 
     expect(classification.blocked).toBe(false);
     expect(classification.summary).toBe('no advisories at or above the floor');
+  });
+});
+
+describe('intersectAdvisories', () => {
+  // T4.3.18 completion criterion: an advisory present at the fork point but
+  // already fixed by the trunk's tip must drop out of what
+  // `scripts/audit-drift.mjs` hands `classifyAudit` as `trunk`, rather than
+  // being exempted forever as drift the scheduled trunk-only job (which
+  // audits the tip) will never see again. Fails against a version of this
+  // function that simply returned `fork` unchanged — the shape the script
+  // had before this task, where the fork point's own audit was treated as
+  // "the trunk".
+  it('drops an advisory the tip has already fixed, even though the fork point still carried it', () => {
+    const fixedByTip = advisory('GHSA-fixed-on-tip', 'left-pad');
+    const stillOnTip = advisory('GHSA-still-on-tip', 'hono');
+
+    const result = intersectAdvisories([fixedByTip, stillOnTip], [stillOnTip]);
+
+    expect(result).toEqual([stillOnTip]);
+  });
+
+  it('keeps every advisory present at both the fork point and the tip', () => {
+    const shared = advisory('GHSA-shared-shared', 'qs');
+
+    expect(intersectAdvisories([shared], [shared])).toEqual([shared]);
+  });
+
+  it('returns nothing when the tip carries nothing the fork point did', () => {
+    const forkOnly = advisory('GHSA-fork-only', 'left-pad');
+
+    expect(intersectAdvisories([forkOnly], [])).toEqual([]);
   });
 });
 

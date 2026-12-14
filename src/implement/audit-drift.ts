@@ -23,6 +23,27 @@
  * the pure decision; nothing here runs `npm audit` or touches git — that is
  * the script's job, so the decision itself can be unit-tested without a
  * registry on the other end of it.
+ *
+ * T4.3.18 closed a hole DESIGN §9 decision 16 had accepted rather than
+ * closed: `classifyAudit`'s `trunk` is compared against the fork point
+ * (`resolveBase`, `git merge-base`), while the scheduled trunk-only job
+ * (`dependency-audit-trunk.yml`) audits the trunk's live tip. An advisory
+ * present at the fork point and already fixed by the tip was exempted here —
+ * it is drift, not authored — and invisible to that job, since the tip no
+ * longer carries it. Answered by neither side, which is exactly what SAF-5
+ * (as qualified by REQUIREMENTS §8 decision 4) does not allow for an
+ * inherited finding. `scripts/audit-drift.mjs` now hands `classifyAudit` the
+ * *intersection* of the fork point's advisories and the tip's
+ * ({@link intersectAdvisories}), not the fork point's alone: an advisory the
+ * tip has already fixed drops out of `trunk`, so it is no longer drift here
+ * either, and blocks the branch instead — which is a real answer, not a
+ * missing one, because it is exactly the shape of finding this branch can
+ * fix by picking up the trunk's own fix. Comparing against the tip directly,
+ * instead of the fork point, was rejected: that is the moving-target
+ * comparison T4.3.16's second review already reproduced as a bypass
+ * (`AUDIT_BASE_REF` pointing at a stale commit, or a direct ancestor check of
+ * a ref the trunk keeps moving past), and the fork point via `merge-base` is
+ * what stops it recurring.
  */
 
 /** `npm audit`'s own severity scale, low to high. */
@@ -233,17 +254,28 @@ export interface ClassifyAuditInput {
   /** What `npm audit` reports against this branch's resolved tree. */
   readonly current: readonly Advisory[];
   /**
-   * What `npm audit` reports against the trunk's resolved tree, read fresh
-   * at comparison time (`scripts/audit-drift.mjs`), never from a file this
-   * branch's own diff could have edited.
+   * What the trunk owns, read fresh at comparison time
+   * (`scripts/audit-drift.mjs`), never from a file this branch's own diff
+   * could have edited.
    *
-   * The commit this is read from is the fork point between `HEAD` and
-   * `origin/main` — a hardcoded constant in that script, `TRUNK_REF`, not
-   * read from `process.env` — found with `git merge-base` and then checked
-   * to be contained in `origin/main`'s own history. That containment check
-   * is what actually stops a branch widening its own exemption: review
-   * (T4.3.16) found that a plain "is it an ancestor of `HEAD`" check is not
-   * enough, because every commit on this branch already is one, so an
+   * Since T4.3.18 this is not simply the fork point's own audit: it is the
+   * *intersection* ({@link intersectAdvisories}) of the fork point's
+   * advisories and the trunk's live tip's. An advisory present at the fork
+   * point but already fixed by the tip is not in this set, so it no longer
+   * reads as the trunk's to answer — it blocks instead, which is correct,
+   * because the trunk's own fix is exactly what this branch has not yet
+   * picked up. Comparing `current` against the tip directly instead was
+   * rejected (module doc above): the fork point stays load-bearing for
+   * *eligibility* (`resolveBase`'s containment check), and only the
+   * intersection narrows what it grants.
+   *
+   * The fork point is derived between `HEAD` and `origin/main` — a
+   * hardcoded constant in that script, `TRUNK_REF`, not read from
+   * `process.env` — found with `git merge-base` and then checked to be
+   * contained in `origin/main`'s own history. That containment check is what
+   * actually stops a branch widening its own exemption: review (T4.3.16)
+   * found that a plain "is it an ancestor of `HEAD`" check is not enough,
+   * because every commit on this branch already is one, so an
    * `AUDIT_BASE_REF` pointing at an earlier commit on the same branch passed
    * it trivially. A branch's own commit, by contrast, is never reachable
    * from the trunk it branched off, so it can never satisfy containment —
@@ -254,6 +286,33 @@ export interface ClassifyAuditInput {
 
 function advisoryKey(advisory: Advisory): string {
   return `${advisory.id} ${advisory.package}`;
+}
+
+/**
+ * Advisories present in both `fork` and `tip`, keyed the same way
+ * {@link classifyAudit} keys one (id and package together) — order follows
+ * `fork`.
+ *
+ * T4.3.18: `scripts/audit-drift.mjs` calls this before handing
+ * {@link classifyAudit} its `trunk` input, with `fork` the advisories read
+ * at the branch's fork point with the trunk and `tip` the advisories read
+ * at the trunk's live tip. An advisory the fork point carried but the tip
+ * has since fixed is in `fork` and not in `tip`, so it drops out here —
+ * `classifyAudit` then has no record of the trunk owning it, and it blocks
+ * the branch rather than being exempted as drift nobody will ever audit
+ * again (the scheduled trunk-only job audits the tip, where the advisory no
+ * longer exists). Pure, and deliberately separate from `classifyAudit`
+ * itself: narrowing what counts as "the trunk's" and deciding what to do
+ * with that narrowed set are two different questions, and keeping them
+ * apart is what lets this one be tested with plain advisory lists, no git
+ * or `npm audit` anywhere nearby.
+ */
+export function intersectAdvisories(
+  fork: readonly Advisory[],
+  tip: readonly Advisory[],
+): Advisory[] {
+  const tipKeys = new Set(tip.map(advisoryKey));
+  return fork.filter((advisory) => tipKeys.has(advisoryKey(advisory)));
 }
 
 /**
