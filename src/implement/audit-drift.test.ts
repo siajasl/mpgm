@@ -7,6 +7,7 @@ import {
   intersectAdvisories,
   meetsSeverity,
   parseNpmAuditAdvisories,
+  trunkFixedReasons,
   type Advisory,
 } from './audit-drift.js';
 
@@ -139,6 +140,55 @@ describe('intersectAdvisories', () => {
     const forkOnly = advisory('GHSA-fork-only', 'left-pad');
 
     expect(intersectAdvisories([forkOnly], [])).toEqual([]);
+  });
+});
+
+describe('trunkFixedReasons', () => {
+  // T4.3.18 review finding: narrowing the exemption makes a new kind of
+  // refusal, and without this the branch it lands on cannot tell it from a
+  // refusal for an advisory it authored — so a repair session bumps a
+  // manifest by hand instead of merging the trunk, which is the hand-bumping
+  // cost T4.3.16 exists to avoid. Fails against the code before this
+  // function existed, where the only report of a blocking advisory was
+  // `authoredReasons`, identical in both cases.
+  it('names the trunk fix as the remedy for a blocker the tip has already fixed', () => {
+    const fixedByTip = advisory('GHSA-fixed-on-tip', 'left-pad');
+    const classification = classifyAudit({
+      manifestChanged: false,
+      current: [fixedByTip],
+      // What the script hands over: the intersection, which this advisory
+      // is not in, so it is authored rather than drift.
+      trunk: [],
+    });
+
+    const reasons = trunkFixedReasons(classification, [fixedByTip], []);
+
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toContain('GHSA-fixed-on-tip');
+    expect(reasons[0]).toContain('merging the trunk');
+  });
+
+  it('says nothing about a blocker the fork point never carried', () => {
+    const authoredHere = advisory('GHSA-this-branchs', 'left-pad');
+    const classification = classifyAudit({
+      manifestChanged: false,
+      current: [authoredHere],
+      trunk: [],
+    });
+
+    expect(trunkFixedReasons(classification, [], [])).toEqual([]);
+  });
+
+  it('says nothing about an advisory still present on the tip, which never blocks', () => {
+    const shared = advisory('GHSA-shared-shared', 'qs');
+    const classification = classifyAudit({
+      manifestChanged: false,
+      current: [shared],
+      trunk: intersectAdvisories([shared], [shared]),
+    });
+
+    expect(classification.blocked).toBe(false);
+    expect(trunkFixedReasons(classification, [shared], [shared])).toEqual([]);
   });
 });
 

@@ -584,6 +584,39 @@ describe('audit-drift.mjs', () => {
     expect(result.code).toBe(1);
     expect(result.output).toContain('blocking');
     expect(result.output).toContain('GHSA-fix1-ontp-0001');
+    // Review finding: blocking it is the fix, but a refusal that reads
+    // exactly like one for an advisory this branch authored sends the
+    // repair session after a manifest bump of its own — for something the
+    // trunk has already bumped. The refusal has to name the cheaper remedy.
+    expect(result.output).toContain('already fixed on the trunk');
+    expect(result.output).toContain('merging the trunk into this branch');
+  });
+
+  // The other side of that message: an advisory this branch really did
+  // author (nothing on either trunk commit carries it) must *not* be told
+  // that merging the trunk clears it, because it does not. Fails against a
+  // version that printed the trunk-fix remedy for every blocking advisory.
+  it('does not offer the trunk-merge remedy for an advisory neither trunk commit carried', () => {
+    const tipLock = '{"lockfileVersion":3,"fork":"fixed"}';
+    const repo = newRepo({ trunkFixAfterBranch: tipLock });
+    const binDir = stubNpm(mkdtempSync(join(tmpdir(), 'mpgm-audit-bin-')));
+    tempDirs.push(binDir);
+    const current = join(repo, 'current.json');
+    writeFileSync(current, auditJson([{ id: 'GHSA-ownd-here-0001', pkg: 'left-pad' }]));
+    const clean = join(repo, 'trunk-clean.json');
+    writeFileSync(clean, auditJson([]));
+
+    const result = runScript(repo, {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      AUDIT_STUB_CURRENT: current,
+      AUDIT_STUB_TRUNK: clean,
+      AUDIT_STUB_TRUNK_TIP: clean,
+      AUDIT_STUB_TRUNK_TIP_MARKER: tipLock,
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('GHSA-ownd-here-0001');
+    expect(result.output).not.toContain('already fixed on the trunk');
   });
 
   // The companion case: an advisory still present on the trunk's tip, not

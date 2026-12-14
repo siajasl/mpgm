@@ -12,6 +12,7 @@ import {
   driftReasons,
   intersectAdvisories,
   parseNpmAuditAdvisories,
+  trunkFixedReasons,
 } from '../dist/implement/audit-drift.js';
 
 /**
@@ -90,7 +91,11 @@ import {
  * both ({@link intersectAdvisories}) is drift. One the tip has already fixed
  * drops out and blocks the branch instead, which is a real answer rather
  * than a hole, since picking up the trunk's own fix is exactly what resolves
- * it.
+ * it. A branch blocked for that reason is told so by name
+ * ({@link trunkFixedReasons}), because the refusal otherwise reads exactly
+ * like one for an advisory the branch authored, and the two have different
+ * cheapest fixes: merging the trunk, against bumping a manifest by hand for
+ * something the trunk has already bumped.
  */
 
 // clampSeverityCeiling both validates (throws on a floor npm audit's own
@@ -305,6 +310,12 @@ function main() {
 
   let changed;
   let trunk = [];
+  // Kept past the try so the report below can say *why* an advisory blocks:
+  // one present at the fork point and missing from the tip blocks because
+  // the trunk has already fixed it, and a session told that merges the trunk
+  // instead of bumping a manifest by hand (`trunkFixedReasons`).
+  let forkAdvisories = [];
+  let tipAdvisories = [];
   try {
     const headSha = git(['rev-parse', 'HEAD']);
     const baseSha = resolveBase(MERGE_BASE_CANDIDATE, headSha);
@@ -325,11 +336,11 @@ function main() {
       // `process.env`) keeps this branch's own diff from being able to move
       // what "the tip" means here, same reasoning as `TRUNK_REF` generally.
       const tipSha = git(['rev-parse', TRUNK_REF]);
-      const forkAdvisories = trunkAdvisories(baseSha);
+      forkAdvisories = trunkAdvisories(baseSha);
       // Skip the second audit when the fork point already is the tip — the
       // ordinary case, a branch cut from the trunk's current state — rather
       // than running the identical audit twice for no new information.
-      const tipAdvisories = tipSha === baseSha ? forkAdvisories : trunkAdvisories(tipSha);
+      tipAdvisories = tipSha === baseSha ? forkAdvisories : trunkAdvisories(tipSha);
       trunk = intersectAdvisories(forkAdvisories, tipAdvisories);
     }
   } catch (error) {
@@ -347,6 +358,13 @@ function main() {
         `Granting none — every advisory below blocks.`,
     );
     changed = true;
+    // Discard a partial comparison too: if the fork-point audit succeeded
+    // and the tip's did not, `forkAdvisories` minus an empty
+    // `tipAdvisories` would read as "the tip has fixed all of these", which
+    // is a remedy nobody has established (CONV-4 — the same reasoning that
+    // grants no exemption here grants no advice either).
+    forkAdvisories = [];
+    tipAdvisories = [];
   }
 
   const classification = classifyAudit({ manifestChanged: changed, current, trunk });
@@ -360,6 +378,14 @@ function main() {
   }
   for (const reason of authoredReasons(classification)) {
     console.error(`  blocking: ${reason}`);
+  }
+  // T4.3.18: an advisory blocking only because the tip has already fixed it
+  // reads identically to one this branch authored unless it is said here —
+  // and the two have different cheapest fixes (merge the trunk vs. bump the
+  // manifest). Printed after the blocking lines, not instead of them: these
+  // advisories are in `authored` and do block.
+  for (const reason of trunkFixedReasons(classification, forkAdvisories, tipAdvisories)) {
+    console.error(`  blocking, but already fixed on the trunk: ${reason}`);
   }
 
   if (classification.drift.length > 0) {

@@ -378,3 +378,40 @@ export function driftReasons(classification: AuditClassification): string[] {
       `${a.id} (${a.package}, ${a.severity}) is already on the trunk — this branch is not its author`,
   );
 }
+
+/**
+ * One line per blocking advisory that blocks *because* the trunk's tip has
+ * already fixed it — present in `fork` (the branch's fork point) and absent
+ * from `tip`, so {@link intersectAdvisories} dropped it and
+ * {@link classifyAudit} had no record of the trunk owning it.
+ *
+ * Narrowing the exemption (above) is the whole of T4.3.18's behaviour; this
+ * is what makes the narrowing legible to whoever the refusal lands on.
+ * Without it the message such a branch gets is word for word the message an
+ * advisory it actually authored gets, so the session sent to repair it has
+ * no way to tell that merging the trunk is the entire fix and reaches for a
+ * manifest bump of its own instead — the hand-bumping cost T4.3.16 exists to
+ * avoid, reintroduced by a message rather than by a classification. Reported
+ * alongside {@link authoredReasons}, never instead of it: these advisories
+ * are still blocking, and the remedy named here is a cheaper way to clear
+ * them, not a reason they should not have blocked.
+ */
+export function trunkFixedReasons(
+  classification: AuditClassification,
+  fork: readonly Advisory[],
+  tip: readonly Advisory[],
+): string[] {
+  const tipKeys = new Set(tip.map(advisoryKey));
+  const fixedKeys = new Set(
+    fork.filter((a) => !tipKeys.has(advisoryKey(a))).map(advisoryKey),
+  );
+  return classification.authored
+    .filter((a) => fixedKeys.has(advisoryKey(a)))
+    .map(
+      (a) =>
+        `${a.id} (${a.package}, ${a.severity}) was on the trunk when this branch ` +
+        `was cut and is already fixed on the trunk's current tip — merging the ` +
+        `trunk into this branch picks up that fix, and no manifest change of ` +
+        `this branch's own is needed to clear it`,
+    );
+}

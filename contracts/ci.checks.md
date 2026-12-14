@@ -134,7 +134,10 @@ the two before deciding whether to block (`classifyAudit`,
   both, rather than the fork point alone, is T4.3.18: an advisory the tip has
   already fixed is not the trunk's problem any more, and exempting it as
   drift would leave it answered by neither this branch nor the scheduled
-  trunk-only job below, which audits the tip and finds nothing there.
+  trunk-only job below, which audits the tip and finds nothing there. A
+  branch blocked for that reason is told so by name, with the remedy —
+  merging the trunk picks the fix up, where a manifest bump of this branch's
+  own would be hand-fixing something already fixed.
 
 The floor is read from `AUDIT_MIN_SEVERITY`, which *is* settable by
 `.github/workflows/ci.yml`'s own `env:` — part of the branch's own diff, not
