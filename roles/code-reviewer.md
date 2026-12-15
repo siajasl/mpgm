@@ -11,7 +11,7 @@ budgets:
   tokens: 200000
   costUsd: 6
   steps: 90
-  wallClockSeconds: 1800
+  wallClockSeconds: 2700
 output:
   schema: code-review
 ---
