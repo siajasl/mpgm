@@ -55,6 +55,13 @@
       "approvedBy": "macg@enthropic.io",
       "reason": "No justification for signalling human approval erroneously.",
       "at": "2026-09-21"
+    },
+    {
+      "role": "code-reviewer",
+      "digest": "ad8891c5bf9d696ec10efba33915524e3a362f716c80db8ada695580857817b1",
+      "approvedBy": "macg",
+      "reason": "Wall clock 1800s to 2700s. Two reviews ran out of wall clock without a verdict in a week: T4.3.31's second review (seq 28280) and T4.3.18's fourth (seq 29268), each after about 24 Bash calls averaging 75 seconds. A reviewer verifies by running rather than reading -- build, revert the change, re-run the suite, restore -- and the suite has grown past 1660 tests, so one verification pass now costs most of a minute and a thorough review several of them. Reviews 1 to 3 of the same task finished inside 1800s, so this is headroom for the review that verifies most, not a cap removed: the $6 cost budget and the 90-step limit are unchanged and still bind.",
+      "at": "2026-12-15"
     }
   ]
 }
