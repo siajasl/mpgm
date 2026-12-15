@@ -22,7 +22,22 @@ import { fixtureGitEnv } from '../test/git-fixture-env.js';
 const SCRIPT = resolve(import.meta.dirname, '../../scripts/audit-drift.mjs');
 const tempDirs: string[] = [];
 
-/** A fake `npm` that answers `audit --json` from a fixed file and ignores everything else. */
+/**
+ * A fake `npm` that answers `audit --json` from a fixed file and ignores
+ * everything else.
+ *
+ * `--package-lock-only` marks a trunk-side call (`trunkAdvisories`, run
+ * against a throwaway directory `scripts/audit-drift.mjs` materializes from
+ * `git show <sha>:<file>`). Since T4.3.18 that function runs twice — once
+ * against the branch's fork point, once against the trunk's live tip — and
+ * the two calls are otherwise indistinguishable from outside (same flag,
+ * same working directory shape). This stub tells them apart by the
+ * materialized `package-lock.json`'s own content: when it matches
+ * `AUDIT_STUB_TRUNK_TIP_MARKER` exactly, the call is answered from
+ * `AUDIT_STUB_TRUNK_TIP` instead of `AUDIT_STUB_TRUNK`. A test that never
+ * sets the marker (every one before T4.3.18) gets the same
+ * `AUDIT_STUB_TRUNK` answer for both calls, unchanged.
+ */
 function stubNpm(dir: string): string {
   const bin = join(dir, 'npm');
   writeFileSync(
@@ -32,8 +47,17 @@ function stubNpm(dir: string): string {
       "import { readFileSync } from 'node:fs';",
       'const args = process.argv.slice(2);',
       "const isTrunk = args.includes('--package-lock-only');",
-      "const key = isTrunk ? 'AUDIT_STUB_TRUNK' : 'AUDIT_STUB_CURRENT';",
-      'const path = process.env[key];',
+      'let path;',
+      'if (!isTrunk) {',
+      '  path = process.env.AUDIT_STUB_CURRENT;',
+      '} else {',
+      '  const tipMarker = process.env.AUDIT_STUB_TRUNK_TIP_MARKER;',
+      '  let lockContent;',
+      "  try { lockContent = readFileSync('package-lock.json', 'utf8'); } catch { lockContent = undefined; }",
+      '  path = tipMarker !== undefined && lockContent === tipMarker',
+      '    ? process.env.AUDIT_STUB_TRUNK_TIP',
+      '    : process.env.AUDIT_STUB_TRUNK;',
+      '}',
       'if (path === undefined) { process.exit(0); }',
       "process.stdout.write(readFileSync(path, 'utf8'));",
       // Mirrors real `npm audit --json`, which exits non-zero the moment it
@@ -88,12 +112,22 @@ function auditJson(advisories: { id: string; pkg: string; severity?: string }[])
  * `advanceTrunkAfterBranch` adds a further commit to `main` — and moves
  * `origin/main` to it — *after* `feature` has already diverged, modelling
  * the trunk advancing on unrelated work while this branch's PR is open.
+ *
+ * `trunkFixAfterBranch` is the T4.3.18 shape: it adds a further commit to
+ * `main` — moving `origin/main` to it, same as `advanceTrunkAfterBranch` —
+ * that rewrites `package-lock.json` to the given content, modelling the
+ * trunk fixing a dependency (bumping past an advisory) *after* `feature`
+ * already forked from the commit that still carried it. `feature` itself
+ * never touches a manifest, so its own `package-lock.json` stays at the
+ * fork point's (vulnerable) content — the branch has not picked up the
+ * trunk's fix.
  */
 function newRepo(options: {
   readonly lockOnFeatureBranch?: string;
   readonly lockOnFeatureBranchFirst?: boolean;
   readonly checkoutFeature?: boolean;
   readonly advanceTrunkAfterBranch?: boolean;
+  readonly trunkFixAfterBranch?: string;
 }): string {
   const dir = mkdtempSync(join(tmpdir(), 'mpgm-audit-'));
   tempDirs.push(dir);
@@ -147,6 +181,14 @@ function newRepo(options: {
     );
     run(['add', '--all']);
     run(['commit', '-m', 'trunk advances after feature was cut']);
+    run(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    run(['checkout', 'feature']);
+  }
+  if (options.trunkFixAfterBranch !== undefined) {
+    run(['checkout', 'main']);
+    writeFileSync(join(dir, 'package-lock.json'), options.trunkFixAfterBranch);
+    run(['add', '--all']);
+    run(['commit', '-m', 'trunk fixes a dependency after feature was cut']);
     run(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
     run(['checkout', 'feature']);
   }
@@ -496,5 +538,112 @@ describe('audit-drift.mjs', () => {
     expect(result.output).toContain('drift (not blocking)');
     expect(result.output).toContain('GHSA-trnk-adv1-aaaa');
     expect(result.output).toContain('this branch is not its author');
+  });
+
+  // T4.3.18 completion criterion: a trunk whose tip has fixed an advisory
+  // its earlier commit (the branch's own fork point) carried. `feature`
+  // forks from that earlier commit and never touches a manifest, so its own
+  // audit still finds the advisory (it has not picked up the trunk's fix).
+  // Exempting this as drift — "the trunk's problem, not this branch's" — is
+  // exactly wrong here: the trunk no longer has this problem, the scheduled
+  // trunk-only job (which audits the tip) will report clean, and nobody is
+  // left to answer for it. This must not pass unanswered: either the branch
+  // is blocked (so it is forced to pick up the trunk's fix), or the
+  // advisory still shows up in what the trunk side reports. Fails against
+  // the code before this fix, which compared only against the fork point,
+  // found the same advisory on both sides of that comparison, and exited 0
+  // with "drift (not blocking)" — the branch going green and the trunk
+  // audit (of the tip, where the advisory is gone) staying clean, the exact
+  // "answered by nobody" this task closes.
+  it('does not exempt an advisory as drift once the trunk has fixed it, even though the fork point still carried it', () => {
+    // No trailing newline: `scripts/audit-drift.mjs`'s own `git()` helper
+    // trims every command's output, so the materialized lockfile content
+    // this stub compares against is already trimmed — matching that here
+    // rather than in the stub keeps the stub itself generic.
+    const tipLock = '{"lockfileVersion":3,"fork":"fixed"}';
+    const repo = newRepo({ trunkFixAfterBranch: tipLock });
+    const binDir = stubNpm(mkdtempSync(join(tmpdir(), 'mpgm-audit-bin-')));
+    tempDirs.push(binDir);
+    const vulnerable = auditJson([{ id: 'GHSA-fix1-ontp-0001', pkg: 'left-pad' }]);
+    const current = join(repo, 'current.json');
+    writeFileSync(current, vulnerable);
+    const trunkFork = join(repo, 'trunk-fork.json');
+    writeFileSync(trunkFork, vulnerable);
+    const trunkTip = join(repo, 'trunk-tip.json');
+    writeFileSync(trunkTip, auditJson([]));
+
+    const result = runScript(repo, {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      AUDIT_STUB_CURRENT: current,
+      AUDIT_STUB_TRUNK: trunkFork,
+      AUDIT_STUB_TRUNK_TIP: trunkTip,
+      AUDIT_STUB_TRUNK_TIP_MARKER: tipLock,
+    });
+
+    expect(result.output).not.toContain('drift (not blocking)');
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('blocking');
+    expect(result.output).toContain('GHSA-fix1-ontp-0001');
+    // Review finding: blocking it is the fix, but a refusal that reads
+    // exactly like one for an advisory this branch authored sends the
+    // repair session after a manifest bump of its own — for something the
+    // trunk has already bumped. The refusal has to name the cheaper remedy.
+    expect(result.output).toContain('already fixed on the trunk');
+    expect(result.output).toContain('merging the trunk into this branch');
+  });
+
+  // The other side of that message: an advisory this branch really did
+  // author (nothing on either trunk commit carries it) must *not* be told
+  // that merging the trunk clears it, because it does not. Fails against a
+  // version that printed the trunk-fix remedy for every blocking advisory.
+  it('does not offer the trunk-merge remedy for an advisory neither trunk commit carried', () => {
+    const tipLock = '{"lockfileVersion":3,"fork":"fixed"}';
+    const repo = newRepo({ trunkFixAfterBranch: tipLock });
+    const binDir = stubNpm(mkdtempSync(join(tmpdir(), 'mpgm-audit-bin-')));
+    tempDirs.push(binDir);
+    const current = join(repo, 'current.json');
+    writeFileSync(current, auditJson([{ id: 'GHSA-ownd-here-0001', pkg: 'left-pad' }]));
+    const clean = join(repo, 'trunk-clean.json');
+    writeFileSync(clean, auditJson([]));
+
+    const result = runScript(repo, {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      AUDIT_STUB_CURRENT: current,
+      AUDIT_STUB_TRUNK: clean,
+      AUDIT_STUB_TRUNK_TIP: clean,
+      AUDIT_STUB_TRUNK_TIP_MARKER: tipLock,
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('GHSA-ownd-here-0001');
+    expect(result.output).not.toContain('already fixed on the trunk');
+  });
+
+  // The companion case: an advisory still present on the trunk's tip, not
+  // only its fork point, stays drift — the fix narrows the exemption to the
+  // intersection, it does not remove it. Reusing the same lockfile content
+  // on both sides of `trunkFixAfterBranch`'s comparison (no fix actually
+  // happened) is the "ordinary" shape most real PRs are in, and this must
+  // keep working exactly as it did before T4.3.18.
+  it('still classifies a shared advisory as drift when the trunk has not fixed it by its tip', () => {
+    const lock = '{"lockfileVersion":3,"fork":"vulnerable"}\n';
+    const repo = newRepo({ trunkFixAfterBranch: lock });
+    const binDir = stubNpm(mkdtempSync(join(tmpdir(), 'mpgm-audit-bin-')));
+    tempDirs.push(binDir);
+    const shared = auditJson([{ id: 'GHSA-stil-vuln-0001', pkg: 'left-pad' }]);
+    const current = join(repo, 'current.json');
+    writeFileSync(current, shared);
+    const trunk = join(repo, 'trunk.json');
+    writeFileSync(trunk, shared);
+
+    const result = runScript(repo, {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      AUDIT_STUB_CURRENT: current,
+      AUDIT_STUB_TRUNK: trunk,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain('drift (not blocking)');
+    expect(result.output).toContain('GHSA-stil-vuln-0001');
   });
 });

@@ -126,11 +126,18 @@ the two before deciding whether to block (`classifyAudit`,
   audit reports blocks it, same as `--audit-level=high` always did. Editing
   the manifest is exactly the diff that can introduce a finding, so there is
   no partial exemption for a branch to widen;
-- otherwise, an advisory also present on `origin/main`'s own resolved tree,
-  read fresh at comparison time (never from a file this branch's diff could
-  edit — there is no baseline committed in this repository for a pull
-  request to tamper with), is the trunk's problem, not this branch's, and
-  does not block it.
+- otherwise, an advisory present at *both* the branch's fork point with
+  `origin/main` and `origin/main`'s own live tip, read fresh at comparison
+  time (never from a file this branch's diff could edit — there is no
+  baseline committed in this repository for a pull request to tamper with),
+  is the trunk's problem, not this branch's, and does not block it. Requiring
+  both, rather than the fork point alone, is T4.3.18: an advisory the tip has
+  already fixed is not the trunk's problem any more, and exempting it as
+  drift would leave it answered by neither this branch nor the scheduled
+  trunk-only job below, which audits the tip and finds nothing there. A
+  branch blocked for that reason is told so by name, with the remedy —
+  merging the trunk picks the fix up, where a manifest bump of this branch's
+  own would be hand-fixing something already fixed.
 
 The floor is read from `AUDIT_MIN_SEVERITY`, which *is* settable by
 `.github/workflows/ci.yml`'s own `env:` — part of the branch's own diff, not
