@@ -4,6 +4,7 @@ import '../bin/dist-freshness.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { defaultValueRules } from '../dist/index.js';
+import { TRUNK_REF, git, resolveBase } from './trunk-ref.mjs';
 
 /**
  * Secret scanning for the `scan` merge check (SAF-5).
@@ -17,56 +18,155 @@ import { defaultValueRules } from '../dist/index.js';
  * A line ending in `mpgm-secret-scan: allow` is skipped, which is how the
  * rules themselves and their tests survive being scanned. The marker has to be
  * written deliberately on the offending line, so nothing is exempted quietly.
+ *
+ * **T4.3.19 — attributed, but never exempted.** This walks `git ls-files` —
+ * every tracked file, not a diff — so a credential committed once on the
+ * trunk fails the scan on every branch cut after it, none of which
+ * introduced it. That is drift, same shape as the dependency audit's
+ * (`scripts/audit-drift.mjs`, T4.3.16): a finding this branch's own diff
+ * never caused. The *answer* is deliberately the opposite of that leg's,
+ * though, and REQUIREMENTS SAF-5 is why: a project "MAY declare a standing
+ * check over the trunk to answer for findings a change did not introduce",
+ * and the dependency audit has one
+ * (`.github/workflows/dependency-audit-trunk.yml`) — "where no such check is
+ * declared, every finding the scan reports MUST block the merge." No
+ * standing check over the trunk's own secrets exists or is added here, so
+ * every finding below still blocks, old or new, whoever's diff it is. An
+ * unpatched advisory on the trunk is a known risk a scheduled job can keep
+ * tracking; a committed credential is already disclosed the moment it is
+ * pushed, and the remedy is rotating it, not filing a ticket to rotate it
+ * later — granting this leg the dependency audit's exemption would make the
+ * worst leg the most permissive, which is exactly backwards.
+ *
+ * What changes is only what the refusal *says*. Each finding is checked
+ * against the branch's own diff (`resolveBase`/`touchedPaths` below, the
+ * same fork-point machinery `scripts/audit-drift.mjs` uses, moved to
+ * `trunk-ref.mjs` rather than copied): a finding in a file this branch's
+ * diff never touched predates the branch, and is reported as inherited from
+ * the trunk — still blocking, but naming the trunk as its source, so the
+ * session reading the refusal knows the fix is rotation, not "find what I
+ * added". A finding in a file the branch's own diff *does* touch gets no
+ * such attribution, whether or not that diff happens to leave the matched
+ * line itself unchanged (CONV-4 — fail closed on the side that treats it as
+ * this branch's own, never on the side that excuses it). If the comparison
+ * cannot be made at all (an unresolvable trunk, a shallow checkout with no
+ * `origin/main`, any `resolveBase` failure — the same conditions
+ * `scripts/audit-drift.mjs` fails closed on), no finding is attributed to
+ * the trunk; every finding still blocks exactly as it always did, which was
+ * already correct before this change and stays correct.
  */
 
 const ALLOW = 'mpgm-secret-scan: allow';
 
-const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
-  .split('\0')
-  .filter((path) => path !== '');
+// Mirrors `scripts/audit-drift.mjs`'s `AUDIT_BASE_REF`: an override for the
+// test suite to point the fork-point candidate at a throwaway repo's own
+// trunk branch, since a fixture repo has no real `origin` remote to fetch.
+// No legitimate workflow sets this — `TRUNK_REF` itself stays a hardcoded
+// constant, never read from `process.env` (`trunk-ref.mjs`'s own doc).
+const MERGE_BASE_CANDIDATE = process.env.SECRET_SCAN_BASE_REF ?? TRUNK_REF;
 
-const findings = [];
+/**
+ * The set of paths this branch's own diff touches, relative to `baseSha` —
+ * `git diff --name-only baseSha...HEAD`, the same three-dot comparison
+ * `scripts/audit-drift.mjs`'s `manifestChanged` uses: the branch's own
+ * changes against the merge base, not against whatever `TRUNK_REF` has
+ * advanced to since. A path absent from this set has identical content at
+ * `HEAD` and at `baseSha` — a real, `TRUNK_REF`-contained trunk commit,
+ * `resolveBase` already checked that — so a finding there predates this
+ * branch regardless of what the trunk's live tip looks like now.
+ */
+function touchedPaths(baseSha) {
+  const diff = git(['diff', '--name-only', `${baseSha}...HEAD`]);
+  return new Set(diff === '' ? [] : diff.split('\n'));
+}
 
-for (const path of tracked) {
-  if (path === 'scripts/scan-secrets.mjs') {
-    continue;
-  }
-  let content;
+/**
+ * Which paths this branch's own diff did *not* touch, or `undefined` when
+ * that cannot be established at all.
+ *
+ * `undefined` — rather than an empty set, which would read as "nothing was
+ * inherited" — is the fail-closed answer (CONV-4): every caller here treats
+ * "cannot tell" as "attribute nothing to the trunk", the same direction
+ * `scripts/audit-drift.mjs` treats an unmakeable comparison as "exempt
+ * nothing". Nothing about whether a finding *blocks* depends on this leg —
+ * every finding blocks either way — only the reason given does.
+ */
+function resolveInheritedPaths() {
   try {
-    content = readFileSync(path, 'utf8');
-  } catch {
-    continue; // unreadable or binary; nothing to match against
+    const headSha = git(['rev-parse', 'HEAD']);
+    const baseSha = resolveBase(MERGE_BASE_CANDIDATE, headSha);
+    const touched = touchedPaths(baseSha);
+    return { baseSha, isInherited: (path) => !touched.has(path) };
+  } catch (error) {
+    console.error(
+      `could not attribute secret-scan findings against the trunk: ${error.message}\n` +
+        `Every finding below still blocks regardless — this only affects whether ` +
+        `a finding inherited from the trunk is reported as such.`,
+    );
+    return { baseSha: undefined, isInherited: () => false };
   }
-  if (content.includes('\0')) {
-    continue;
-  }
-  const lines = content.split('\n');
-  for (const [index, line] of lines.entries()) {
-    if (line.includes(ALLOW)) {
+}
+
+function main() {
+  const { baseSha, isInherited } = resolveInheritedPaths();
+
+  const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+    .split('\0')
+    .filter((path) => path !== '');
+
+  const findings = [];
+
+  for (const path of tracked) {
+    if (path === 'scripts/scan-secrets.mjs') {
       continue;
     }
-    for (const rule of defaultValueRules) {
-      // The rules are global regexes and therefore stateful; reset before use.
-      rule.pattern.lastIndex = 0;
-      if (rule.pattern.test(line)) {
-        findings.push({ path, line: index + 1, rule: rule.name });
+    let content;
+    try {
+      content = readFileSync(path, 'utf8');
+    } catch {
+      continue; // unreadable or binary; nothing to match against
+    }
+    if (content.includes('\0')) {
+      continue;
+    }
+    const lines = content.split('\n');
+    for (const [index, line] of lines.entries()) {
+      if (line.includes(ALLOW)) {
+        continue;
+      }
+      for (const rule of defaultValueRules) {
+        // The rules are global regexes and therefore stateful; reset before use.
+        rule.pattern.lastIndex = 0;
+        if (rule.pattern.test(line)) {
+          findings.push({
+            path,
+            line: index + 1,
+            rule: rule.name,
+            inherited: isInherited(path),
+          });
+        }
       }
     }
   }
-}
 
-if (findings.length > 0) {
-  console.error(`secret scan found ${findings.length} match(es):\n`);
-  for (const finding of findings) {
-    console.error(`  ${finding.path}:${finding.line}  ${finding.rule}`);
+  if (findings.length > 0) {
+    console.error(`secret scan found ${findings.length} match(es):\n`);
+    for (const finding of findings) {
+      const attribution = finding.inherited
+        ? ` — already on the trunk${baseSha === undefined ? '' : ` (${baseSha})`}, not this branch's diff; blocking anyway, because a committed credential is already disclosed and the remedy is rotation, not a scheduled exemption`
+        : '';
+      console.error(`  ${finding.path}:${finding.line}  ${finding.rule}${attribution}`);
+    }
+    console.error(
+      `\nIf a match is a deliberate example, end the line with '${ALLOW}'.\n` +
+        `If it is a real credential, rotate it — it is in the repository history.`,
+    );
+    process.exit(1);
   }
-  console.error(
-    `\nIf a match is a deliberate example, end the line with '${ALLOW}'.\n` +
-      `If it is a real credential, rotate it — it is in the repository history.`,
+
+  console.log(
+    `secret scan clean (${tracked.length} tracked files, ${defaultValueRules.length} rules)`,
   );
-  process.exit(1);
 }
 
-console.log(
-  `secret scan clean (${tracked.length} tracked files, ${defaultValueRules.length} rules)`,
-);
+main();
