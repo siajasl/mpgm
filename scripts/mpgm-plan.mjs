@@ -3592,6 +3592,59 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['HIL-3', 'OBS-3'],
             },
+            {
+              id: 'T4.3.39',
+              title:
+                "audit-drift's fail-closed reset is untested, so deleting " +
+                'it would print a false "merge the trunk" remedy, and the ' +
+                "narrowing's reach is unstated",
+              completionCriteria: [
+                'A test fails if the fail-closed reset of `forkAdvisories` ' +
+                  'and `tipAdvisories` in the catch block of ' +
+                  'scripts/audit-drift.mjs is removed. Today the reviewer of ' +
+                  'T4.3.18 deleted both lines and all 14 script tests still ' +
+                  'passed. Without them, a fork-point audit that succeeds ' +
+                  'followed by a tip audit that fails (a `git show` miss at ' +
+                  'the tip, or `npm audit` failing the second time) leaves ' +
+                  'fork minus an empty tip, and every blocking advisory ' +
+                  'prints that merging the trunk fixes it -- a false remedy ' +
+                  'from a security control. Found by the review that approved ' +
+                  'T4.3.18 (seq 29319, ddd421c), not supposed.',
+                'The advice `trunkFixedReasons` ' +
+                  '(src/implement/audit-drift.ts) prints cannot diverge from ' +
+                  'the classification it explains: the set of advisories the ' +
+                  'intersection dropped is computed once and handed to it, or ' +
+                  'one function returns both the intersection and the dropped ' +
+                  'set, rather than `trunkFixedReasons` recomputing fork ' +
+                  'minus tip from raw lists that a later filter could make ' +
+                  "disagree with `classifyAudit`'s `trunk` (review 3, seq " +
+                  '29224).',
+                'The narrowing says where it reaches. The scan job checks ' +
+                  "out GitHub's merge ref, whose first parent is the base " +
+                  'tip, so in the ordinary run the fork point is origin/main ' +
+                  'itself, the second audit is skipped, and the class T4.3.18 ' +
+                  'closes is reachable only while the merge ref lags the ' +
+                  "fetched origin/main. scripts/audit-drift.mjs's doc and " +
+                  "DESIGN section 9 decision 16's T4.3.18 addendum say so, " +
+                  'which is also what prices the extra audit near zero ' +
+                  '(review 3, seq 29224).',
+                'Two small corrections the same reviews named: the comment ' +
+                  "on the `scan` job's dependency audit step in " +
+                  '.github/workflows/ci.yml still states the pre-T4.3.18 rule ' +
+                  '(one the trunk carries does not block) and is reworded to ' +
+                  'the fork-point-and-tip rule; and `intersectAdvisories` and ' +
+                  '`trunkFixedReasons` are re-exported from src/index.ts ' +
+                  "alongside the module's other public functions, or the " +
+                  'split is stated.',
+                'It must not weaken what T4.3.18 holds: an advisory present ' +
+                  'at the fork point and fixed on the tip still blocks; the ' +
+                  'fork point stays the eligibility basis and the tip comes ' +
+                  'only from the hardcoded TRUNK_REF; a failed audit at ' +
+                  'either commit still grants no exemption.',
+              ],
+              dependsOn: [],
+              tracesTo: ['SAF-5', 'IMP-2'],
+            },
           ],
         },
       ],
