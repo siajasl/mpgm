@@ -170,6 +170,16 @@ jobs:
 
       # SAF-5, secret scanning — the same patterns the kernel redacts with
       # (SAF-6), so there is one definition of what a credential looks like.
+      # Walks every tracked file, not a diff, so a credential already on the
+      # trunk still blocks every branch cut after it (T4.3.19: unlike the
+      # dependency audit above, this leg grants no drift exemption — a
+      # committed credential is already disclosed and the remedy is
+      # rotation, not a scheduled ticket). What T4.3.19 adds is only the
+      # attribution in the refusal: a finding in a file this branch's own
+      # diff never touched is named as already on the trunk while still
+      # blocking, via the same fork-point machinery the dependency audit
+      # uses (scripts/trunk-ref.mjs, moved out of audit-drift.mjs rather
+      # than copied).
       - name: Secret scan
         run: node scripts/scan-secrets.mjs
 
@@ -188,4 +198,30 @@ jobs:
       # SAF-5, static analysis. eslint is a linter, not a security analyser;
       # this is the part of the scan that looks for vulnerabilities rather than
       # for style.
+      #
+      # T4.3.19 measured this leg rather than assuming it needed the same
+      # drift attribution the dependency audit got, and found it needs none:
+      # `analyze`'s own action.yml takes no "fail on findings" input at all
+      # (https://github.com/github/codeql-action, v4), so this job's own
+      # check-run — "scan (codeql)" below, the one `checks.ts`'s `^scan\b`
+      # mapping actually reads — never fails because of an alert, new or
+      # pre-existing; it only fails if a step itself errors (init, upload).
+      # Confirmed against this repository's own live history, not supposed:
+      # alert #6 (js/unnecessary-use-of-cat, src/role/freeze.test.ts:239) has
+      # been open on refs/heads/main since 2026-08-24, and every "scan
+      # (codeql)" run since — including every one of the 26 CI runs this
+      # task found that failed on some *other* kind across four months —
+      # reports `success`. There is therefore no refusal for this leg to
+      # attribute: it cannot refuse a branch for a finding at all today, old
+      # or new, so T4.3.19 changes nothing here. GitHub's own native
+      # "CodeQL" check (distinct from this job, and not named to match
+      # `^scan\b`) does restrict itself to alerts in code the pull request
+      # changed — but the merge gate never reads that check, so what it does
+      # is not load-bearing for SAF-5 as this repository enforces it. That
+      # the required "scan (codeql)" kind is not actually gated by analysis
+      # results at all is a real gap, but a different one from the
+      # attribution question T4.3.19 answers, and fixing it would mean
+      # wiring a new kind of refusal into `checks.ts`, not attributing an
+      # existing one — out of this task's scope, and worth filing on its
+      # own.
       - uses: github/codeql-action/analyze@v4

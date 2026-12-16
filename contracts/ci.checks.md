@@ -185,6 +185,72 @@ instances started from). Until PLAN's T5.1.3/T5.1.4 give mpgm its own signal
 ingestion for dependency advisories, a human reading that issue or that run
 is who closes it.
 
+## The other two `scan` legs (T4.3.19)
+
+SAF-5 names three legs — static analysis, dependency audit, secret scanning
+— and T4.3.16 attributed only the second. This measured the other two rather
+than assuming either needed the same fix, and found they need different
+ones, because they are not the same shape of problem.
+
+**Static analysis needs no attribution, because it cannot refuse a branch
+for a finding at all today.** The `codeql` job's `analyze` step
+(`github/codeql-action/analyze`) has no input that fails the job on a
+finding — its own `action.yml` takes no `fail-on` or equivalent, it only
+uploads a SARIF report — so the `scan (codeql)` check-run `checks.ts`'s
+`^scan\b` mapping actually reads succeeds or fails on whether the step ran,
+never on what it found. Confirmed against this repository's own history, not
+supposed: alert #6 (`js/unnecessary-use-of-cat`,
+`src/role/freeze.test.ts:239`) has been open on `refs/heads/main` since
+2026-08-24, and every `scan (codeql)` run since reports `success`, including
+every one of the 26 CI runs across four months that failed on some *other*
+kind in the same period. GitHub's own native `CodeQL` check — a different
+check-run than `scan (codeql)`, not named to match `^scan\b` — does restrict
+itself to alerts the pull request's own diff introduces, but the merge gate
+here never reads it, so that restriction is not load-bearing for SAF-5 as
+this repository enforces it. There is therefore nothing for this leg to
+attribute: an un-attributed refusal is a refusal that happens, and this one
+does not. That the required kind is not actually gated by analysis results
+is a real gap against SAF-5, but it is a different gap than drift
+attribution — closing it means wiring a new refusal into `checks.ts`, not
+attributing an existing one — and is out of this task's scope.
+
+**Secret scanning is the opposite shape, and keeps blocking on purpose.**
+`scripts/scan-secrets.mjs` walks `git ls-files` — every tracked file, not a
+diff — so a credential committed once on the trunk fails every branch cut
+after it, none of which introduced it: drift with no attribution at all,
+unlike the dependency audit, which at least compared against nothing.
+REQUIREMENTS SAF-5 is why the fix is not the dependency audit's exemption:
+a project *may* declare a standing trunk check to answer for what a branch
+only inherits, and the dependency audit has one
+(`dependency-audit-trunk.yml`); secret scanning has none, so "every finding
+the scan reports MUST block the merge" applies in full, and nothing here
+adds a standing check to change that. An unpatched advisory on the trunk is
+a known risk a scheduled job can keep tracking across many runs; a committed
+credential is already disclosed the moment it is pushed, and the remedy is
+rotating it, not filing a ticket to rotate it later — exempting it the way
+the dependency audit exempts a shared advisory would make the worst leg the
+most permissive.
+
+What changed is only what the refusal says. `scripts/scan-secrets.mjs` now
+resolves the same fork point `scripts/audit-drift.mjs` does — moved to
+`scripts/trunk-ref.mjs` rather than copied, since both legs need the
+identical `TRUNK_REF`/`resolveBase`/`isContainedIn` machinery and a second
+hand-written copy is a second place review has to re-derive why
+`AUDIT_BASE_REF=HEAD~1` is not a bypass — and checks whether the branch's
+own diff touches the path a finding lives in (`git diff --name-only
+baseSha...HEAD`, the same three-dot comparison `manifestChanged` uses). A
+finding in an untouched path is reported as already on the trunk, naming the
+fork point commit, while still exiting 1 exactly as before; a finding in a
+touched path gets no such label, whether or not the branch's own edits
+happen to leave the matched line itself unchanged — ambiguity here defaults
+to treating the finding as this branch's own, never to excusing it (CONV-4),
+the same "no partial exemption to widen" rule the dependency audit applies
+to a manifest edit. When the comparison cannot be made at all — an
+unresolvable trunk, a fork point outside `TRUNK_REF`'s history, a `push` to
+the trunk itself — no finding is attributed to the trunk, and every finding
+still blocks exactly as it always did, which was already correct and stays
+correct.
+
 ## What it does not cover yet
 
 - Legacy commit statuses (the pre-check-runs API). Actions reports check runs.
