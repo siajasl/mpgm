@@ -97,9 +97,9 @@ function resolveInheritedPaths() {
     const baseSha = resolveBase(MERGE_BASE_CANDIDATE, headSha);
     const touched = touchedPaths(baseSha);
     return { baseSha, isInherited: (path) => !touched.has(path) };
-  } catch (error) {
+  } catch {
     console.error(
-      `could not attribute secret-scan findings against the trunk: ${error.message}\n` +
+      `could not attribute secret-scan findings against the trunk.\n` +
         `Every finding below still blocks regardless — this only affects whether ` +
         `a finding inherited from the trunk is reported as such.`,
     );
