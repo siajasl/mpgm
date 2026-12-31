@@ -260,7 +260,10 @@ to widen" rule the dependency audit applies to a manifest edit. When the
 comparison cannot be made at all — an unresolvable trunk, a fork point
 outside `TRUNK_REF`'s history, a `push` to the trunk itself — no finding is
 attributed to the trunk, and every finding still blocks exactly as it always
-did, which was already correct and stays correct.
+did, which was already correct and stays correct. Both the fork point and
+the inability to find one are printed with the findings they qualify, never
+on their own: a run that reports no finding says nothing about attribution,
+because there is nothing for the attribution to be about.
 
 ## What it does not cover yet
 

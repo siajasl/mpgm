@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -72,26 +72,29 @@ function newTrunkRepo(
   return dir;
 }
 
+/**
+ * `output` is both streams on *either* exit code, deliberately: what the
+ * script says on a clean run is as much the behaviour under test as what it
+ * says on a refusal (a diagnostic printed beside no findings at all is the
+ * round-2 finding), and `execFileSync` hands back only `stdout` when the
+ * child exits 0, which would make an assertion about stderr on a clean run
+ * vacuous.
+ */
 function scan(
   cwd: string,
   env: Record<string, string> = {},
 ): { code: number; output: string } {
-  try {
-    return {
-      code: 0,
-      output: execFileSync('node', [SCANNER], {
-        cwd,
-        encoding: 'utf8',
-        env: { ...process.env, ...env },
-      }),
-    };
-  } catch (error) {
-    const failure = error as { status?: number; stderr?: string; stdout?: string };
-    return {
-      code: failure.status ?? 1,
-      output: `${failure.stdout ?? ''}${failure.stderr ?? ''}`,
-    };
+  const result = spawnSync('node', [SCANNER], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
+  if (result.error !== undefined) {
+    // The scanner never ran at all; reporting that as a refusal would read
+    // as a finding it did not make (CONV-3).
+    throw result.error;
   }
+  return { code: result.status ?? 1, output: `${result.stdout}${result.stderr}` };
 }
 
 afterEach(() => {
@@ -166,9 +169,11 @@ describe('secret scan', () => {
   });
 
   // The other side of that message: a credential in a file this branch's own
-  // diff actually adds must not be told it is inherited — it is not. Fails
-  // against a version that attributed every finding to the trunk regardless
-  // of what the branch touched.
+  // diff actually adds must not be told it is inherited — it is not. The
+  // comparison still has to have been *made* for that to mean anything,
+  // which is what the fork-point line asserts: without it, "no trunk label"
+  // and "no attribution at all" are the same output, and this case would
+  // pass against the pre-fix code that never compared anything (CONV-6).
   it('does not attribute a credential this branch itself added to the trunk', () => {
     const planted = `ghp_${'e'.repeat(36)}`;
     const repo = newTrunkRepo(
@@ -180,6 +185,7 @@ describe('secret scan', () => {
 
     expect(result.code).toBe(1);
     expect(result.output).toContain('config.ts:1');
+    expect(result.output).toContain('compared against the trunk fork point');
     expect(result.output).not.toContain('already on the trunk');
   });
 
@@ -187,9 +193,11 @@ describe('secret scan', () => {
   // dependency-audit analogy breaks here on purpose. A finding attributed to
   // the trunk above still has to block, not merely be reported: an
   // unpatched advisory is a tracked risk, a committed credential is already
-  // disclosed, and the remedy is rotation, never a scheduled ticket. Fails
-  // against a version that granted this leg the dependency audit's own
-  // exemption (exit 0 for a trunk-inherited finding).
+  // disclosed, and the remedy is rotation, never a scheduled ticket. The
+  // exit code alone cannot carry that (every finding blocked before this
+  // change too, attributed or not — CONV-6), so this asserts the pairing
+  // that is actually new: the same finding is *both* named as the trunk's
+  // and refused, which is the combination a drift exemption would break.
   it('does not exempt a trunk-inherited credential from blocking, unlike the dependency audit', () => {
     const planted = `ghp_${'f'.repeat(36)}`;
     const repo = newTrunkRepo({
@@ -199,6 +207,8 @@ describe('secret scan', () => {
     const result = scan(repo);
 
     expect(result.code).toBe(1);
+    expect(result.output).toContain('already on the trunk');
+    expect(result.output).toContain('the remedy is rotation');
   });
 
   // [fail-closed] CONV-4: a branch that touches the very file a finding
@@ -208,7 +218,9 @@ describe('secret scan', () => {
   // applies to a manifest edit. Ambiguity here must default to treating the
   // finding as this branch's own, never to excusing it. Fails against a
   // version that attributed by matching line content across commits instead
-  // of by whether the branch's diff touched the path at all.
+  // of by whether the branch's diff touched the path at all. The fork-point
+  // line asserts the comparison was made and still withheld the label, which
+  // a version doing no comparison at all cannot satisfy (CONV-6).
   it('attributes nothing to the trunk once the branch has touched the file a finding lives in', () => {
     const planted = `ghp_${'g'.repeat(36)}`;
     const trunkContent = `export const token = '${planted}';\n`;
@@ -221,6 +233,7 @@ describe('secret scan', () => {
 
     expect(result.code).toBe(1);
     expect(result.output).toContain('legacy.ts:1');
+    expect(result.output).toContain('compared against the trunk fork point');
     expect(result.output).not.toContain('already on the trunk');
   });
 
@@ -293,6 +306,7 @@ describe('secret scan', () => {
 
     expect(result.code).toBe(1);
     expect(result.output).toContain('newfile.ts:1');
+    expect(result.output).toContain('compared against the trunk fork point');
     expect(result.output).not.toContain('already on the trunk');
   });
 
@@ -310,6 +324,36 @@ describe('secret scan', () => {
 
     expect(result.code).toBe(1);
     expect(result.output).toContain('legacy.ts:1');
+    expect(result.output).toContain('compared against the trunk fork point');
     expect(result.output).not.toContain('already on the trunk');
+  });
+
+  // Review round 2: the "could not attribute" notice qualifies the findings
+  // it is printed beside, so it belongs with them. Resolved eagerly and
+  // printed at resolve time, it fired on every run where the comparison is
+  // ineligible — which includes every `push` to the trunk itself, the most
+  // ordinary run there is — telling an operator with a clean scan that
+  // "every finding below still blocks" when there was no finding below.
+  // Fails against the version that printed it unconditionally.
+  it('says nothing about attribution on a clean run where the comparison is ineligible', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mpgm-scan-trunk-clean-'));
+    tempDirs.push(dir);
+    const run = (args: string[]): void => {
+      execFileSync('git', args, { cwd: dir, env: fixtureGitEnv() });
+    };
+    run(['init', '--initial-branch=main']);
+    run(['config', 'user.email', 'test@example.com']);
+    run(['config', 'user.name', 'Test']);
+    writeFileSync(join(dir, 'clean.ts'), 'export const clean = true;\n');
+    run(['add', '--all']);
+    run(['commit', '-m', 'trunk']);
+    run(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
+    const result = scan(dir);
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain('secret scan clean');
+    expect(result.output).not.toContain('could not attribute');
+    expect(result.output).not.toContain('still blocks');
   });
 });

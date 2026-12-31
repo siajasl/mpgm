@@ -104,12 +104,16 @@ function touchedPaths(baseSha) {
  * Which paths this branch's own diff did *not* touch, or `undefined` when
  * that cannot be established at all.
  *
- * `undefined` — rather than an empty set, which would read as "nothing was
- * inherited" — is the fail-closed answer (CONV-4): every caller here treats
- * "cannot tell" as "attribute nothing to the trunk", the same direction
- * `scripts/audit-drift.mjs` treats an unmakeable comparison as "exempt
- * nothing". Nothing about whether a finding *blocks* depends on this leg —
- * every finding blocks either way — only the reason given does.
+ * An `unavailable` answer — rather than an empty touched set, which would
+ * read as "nothing was inherited" — is the fail-closed one (CONV-4): every
+ * caller here treats "cannot tell" as "attribute nothing to the trunk", the
+ * same direction `scripts/audit-drift.mjs` treats an unmakeable comparison
+ * as "exempt nothing". Nothing about whether a finding *blocks* depends on
+ * this leg — every finding blocks either way — only the reason given does,
+ * which is why the inability is *returned* rather than printed here: a
+ * `push` to the trunk itself makes the comparison ineligible on every run,
+ * and a clean run has no findings to say it about. The caller prints it only
+ * alongside the findings it qualifies.
  */
 function resolveInheritedPaths() {
   try {
@@ -118,11 +122,6 @@ function resolveInheritedPaths() {
     const touched = touchedPaths(baseSha);
     return { baseSha, isInherited: (path) => !touched.has(path) };
   } catch {
-    console.error(
-      `could not attribute secret-scan findings against the trunk.\n` +
-        `Every finding below still blocks regardless — this only affects whether ` +
-        `a finding inherited from the trunk is reported as such.`,
-    );
     return { baseSha: undefined, isInherited: () => false };
   }
 }
@@ -171,9 +170,17 @@ function main() {
 
   if (findings.length > 0) {
     console.error(`secret scan found ${findings.length} match(es):\n`);
+    console.error(
+      baseSha === undefined
+        ? `could not attribute secret-scan findings against the trunk.\n` +
+            `Every finding below still blocks regardless — this only affects whether ` +
+            `a finding inherited from the trunk is reported as such.\n`
+        : `compared against the trunk fork point ${baseSha}: a finding in a path ` +
+            `this branch's diff never touched is labelled below.\n`,
+    );
     for (const finding of findings) {
       const attribution = finding.inherited
-        ? ` — already on the trunk${baseSha === undefined ? '' : ` (${baseSha})`}, not this branch's diff; blocking anyway, because a committed credential is already disclosed and the remedy is rotation, not a scheduled exemption`
+        ? ` — already on the trunk (${baseSha}), not this branch's diff; blocking anyway, because a committed credential is already disclosed and the remedy is rotation, not a scheduled exemption`
         : '';
       console.error(`  ${finding.path}:${finding.line}  ${finding.rule}${attribution}`);
     }
