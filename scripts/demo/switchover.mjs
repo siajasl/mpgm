@@ -142,7 +142,10 @@ const firstRef = commitWork('first.txt', 'a change that does not build\n');
 
 // CI: red for the first commit, green for whatever comes after. That exercises
 // the repair loop rather than asserting it exists.
-const GREEN = ['build', 'lint', 'typecheck', 'test', 'scan'].map((name) => ({
+// `scan` now has two mapping entries (T4.3.40): mpgm's own `scan` job and
+// GitHub's native `CodeQL` check-run. Both have to report green here, or the
+// scripted CI never satisfies `scan` at all.
+const GREEN = ['build', 'lint', 'typecheck', 'test', 'scan', 'CodeQL'].map((name) => ({
   name,
   status: 'completed',
   conclusion: 'success',
