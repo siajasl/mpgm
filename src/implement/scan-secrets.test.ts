@@ -265,6 +265,10 @@ describe('secret scan', () => {
     expect(result.output).toContain('legacy.ts:1');
     expect(result.output).not.toContain('already on the trunk');
     expect(result.output).toContain('could not attribute secret-scan findings');
+    // Review round 4 / CONV-3: the fallback must name a cause, not just say
+    // that attribution failed — `resolveBase`'s `HEAD_IS_TRUNK` reason code
+    // is what this exercises (`origin/main` *is* `HEAD` in this fixture).
+    expect(result.output).toContain('the fork point is HEAD itself');
   });
 
   // Confirms `SECRET_SCAN_BASE_REF` is actually read (the same shape
@@ -286,6 +290,15 @@ describe('secret scan', () => {
     expect(result.output).toContain('legacy.ts:1');
     expect(result.output).not.toContain('already on the trunk');
     expect(result.output).toContain('could not attribute secret-scan findings');
+    // Review round 4 / CONV-3: the refusal must name a fixed cause
+    // (`UNRESOLVABLE`) rather than the bare "could not attribute" notice —
+    // this is the catch block's own constructed message, which never
+    // interpolates the ref. (The raw `git merge-base` child process still
+    // writes its own "fatal: Not a valid object name" line to inherited
+    // stderr; that is `trunk-ref.mjs`'s shared `git()` helper, unchanged by
+    // this fix and also used unsuppressed by `scripts/audit-drift.mjs`, not
+    // a value this leg's own fallback logs.)
+    expect(result.output).toContain('git could not resolve the trunk');
   });
 
   // Review round 1: attribution was computed from `baseSha...HEAD`, a

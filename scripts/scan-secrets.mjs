@@ -4,7 +4,7 @@ import '../bin/dist-freshness.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { defaultValueRules } from '../dist/index.js';
-import { TRUNK_REF, git, resolveBase } from './trunk-ref.mjs';
+import { TRUNK_REF, TRUNK_RESOLUTION_REASON, git, resolveBase } from './trunk-ref.mjs';
 
 /**
  * Secret scanning for the `scan` merge check (SAF-5).
@@ -135,6 +135,17 @@ function touchedPaths(baseSha) {
  * `push` to the trunk itself makes the comparison ineligible on every run,
  * and a clean run has no findings to say it about. The caller prints it only
  * alongside the findings it qualifies.
+ *
+ * `reason` names *why*, as one of `TRUNK_RESOLUTION_REASON`'s fixed codes —
+ * never `error.message` (CONV-3, review round 4 / 9ec2f68): `message` on a
+ * `TrunkResolutionError` can quote `MERGE_BASE_CANDIDATE`
+ * (`SECRET_SCAN_BASE_REF`, environment-derived), and the plain `git` failure
+ * underneath an `UNRESOLVABLE` can quote whatever ref it was asked to
+ * resolve — exactly the clear-text-logging shape CodeQL flagged in this same
+ * fallback once already. A fixed code lets the caller print a cause without
+ * printing anything that came from the environment, the same way
+ * `scripts/audit-drift.mjs`'s refusal names its cause, just not by
+ * interpolating one.
  */
 function resolveInheritedPaths() {
   try {
@@ -142,13 +153,35 @@ function resolveInheritedPaths() {
     const baseSha = resolveBase(MERGE_BASE_CANDIDATE, headSha);
     const touched = touchedPaths(baseSha);
     return { baseSha, isInherited: (path) => !touched.has(path) };
-  } catch {
-    return { baseSha: undefined, isInherited: () => false };
+  } catch (error) {
+    const reason =
+      error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : TRUNK_RESOLUTION_REASON.UNRESOLVABLE;
+    return { baseSha: undefined, isInherited: () => false, reason };
+  }
+}
+
+/**
+ * A fixed, non-interpolating description per `TRUNK_RESOLUTION_REASON` code
+ * — nothing here ever carries a ref, a path or any other environment-derived
+ * value (CONV-3/CONV-4, review round 4). An unrecognised code (there is
+ * none today; defensive against a future one) gets the same description as
+ * `UNRESOLVABLE`, the safest of the three to default to.
+ */
+function describeTrunkResolutionFailure(reason) {
+  switch (reason) {
+    case TRUNK_RESOLUTION_REASON.HEAD_IS_TRUNK:
+      return 'the fork point is HEAD itself (this run is the trunk, not a branch reviewed against it)';
+    case TRUNK_RESOLUTION_REASON.NOT_CONTAINED:
+      return `the fork point is not contained in '${TRUNK_REF}'s history`;
+    default:
+      return 'git could not resolve the trunk';
   }
 }
 
 function main() {
-  const { baseSha, isInherited } = resolveInheritedPaths();
+  const { baseSha, isInherited, reason } = resolveInheritedPaths();
 
   const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
     .split('\0')
@@ -193,7 +226,8 @@ function main() {
     console.error(`secret scan found ${findings.length} match(es):\n`);
     console.error(
       baseSha === undefined
-        ? `could not attribute secret-scan findings against the trunk.\n` +
+        ? `could not attribute secret-scan findings against the trunk: ` +
+            `${describeTrunkResolutionFailure(reason)}.\n` +
             `Every finding below still blocks regardless — this only affects whether ` +
             `a finding inherited from the trunk is reported as such.\n`
         : `compared against the trunk fork point ${baseSha}: a finding in a path ` +

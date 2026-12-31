@@ -40,6 +40,34 @@ export function git(args, options = {}) {
 }
 
 /**
+ * Why `resolveBase` refused eligibility, as a fixed code rather than a
+ * message — so a caller that must not log `error.message` (CONV-3,
+ * `scripts/scan-secrets.mjs`'s attribution fallback, review round 4) can
+ * still print *something* that names the cause, without risking the
+ * environment-derived ref text `error.message` can carry (`candidateRef` is
+ * `SECRET_SCAN_BASE_REF`/`AUDIT_BASE_REF`-settable, and the `git` failure
+ * text underneath `UNRESOLVABLE` can itself quote whatever ref the caller
+ * handed it). `message` on the thrown `TrunkResolutionError` keeps the
+ * detailed, ref-naming text for the caller that already prints
+ * `error.message` safely enough for its own purposes
+ * (`scripts/audit-drift.mjs`, unchanged by this) and for test assertions;
+ * `code` is what a caller that cannot log that text switches on instead.
+ */
+export const TRUNK_RESOLUTION_REASON = Object.freeze({
+  HEAD_IS_TRUNK: 'HEAD_IS_TRUNK',
+  NOT_CONTAINED: 'NOT_CONTAINED',
+  UNRESOLVABLE: 'UNRESOLVABLE',
+});
+
+export class TrunkResolutionError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'TrunkResolutionError';
+    this.code = code;
+  }
+}
+
+/**
  * Whether `commitSha` is reachable from `ref`'s history — an ancestor of it,
  * or the same commit (git's own `--is-ancestor` already treats the two refs
  * resolving to the same commit as true, which is exactly what is wanted
@@ -96,16 +124,37 @@ export function isContainedIn(commitSha, ref) {
  *   compared to, which an override handed to `git merge-base` cannot move.
  */
 export function resolveBase(candidateRef, headSha, trunkRef = TRUNK_REF) {
-  const baseSha = git(['merge-base', candidateRef, headSha]);
+  let baseSha;
+  try {
+    baseSha = git(['merge-base', candidateRef, headSha]);
+  } catch (error) {
+    throw new TrunkResolutionError(
+      TRUNK_RESOLUTION_REASON.UNRESOLVABLE,
+      `could not resolve a fork point between '${candidateRef}' and HEAD ` +
+        `(${headSha}): ${error.message}`,
+    );
+  }
   if (baseSha === headSha) {
-    throw new Error(
+    throw new TrunkResolutionError(
+      TRUNK_RESOLUTION_REASON.HEAD_IS_TRUNK,
       `'${candidateRef}' resolves to HEAD itself (${headSha}) — there is ` +
         `no other branch to blame a finding on, so this run is the trunk, not a ` +
         `branch reviewed against it`,
     );
   }
-  if (!isContainedIn(baseSha, trunkRef)) {
-    throw new Error(
+  let contained;
+  try {
+    contained = isContainedIn(baseSha, trunkRef);
+  } catch (error) {
+    throw new TrunkResolutionError(
+      TRUNK_RESOLUTION_REASON.UNRESOLVABLE,
+      `could not check whether the fork point (${baseSha}) is contained in ` +
+        `'${trunkRef}': ${error.message}`,
+    );
+  }
+  if (!contained) {
+    throw new TrunkResolutionError(
+      TRUNK_RESOLUTION_REASON.NOT_CONTAINED,
       `the fork point with '${candidateRef}' (${baseSha}) is not contained in ` +
         `'${trunkRef}'s own history — not a real trunk commit this branch can be ` +
         `compared against, so there is nothing to compare`,
