@@ -237,19 +237,30 @@ resolves the same fork point `scripts/audit-drift.mjs` does — moved to
 identical `TRUNK_REF`/`resolveBase`/`isContainedIn` machinery and a second
 hand-written copy is a second place review has to re-derive why
 `AUDIT_BASE_REF=HEAD~1` is not a bypass — and checks whether the branch's
-own diff touches the path a finding lives in (`git diff --name-only
-baseSha...HEAD`, the same three-dot comparison `manifestChanged` uses). A
-finding in an untouched path is reported as already on the trunk, naming the
-fork point commit, while still exiting 1 exactly as before; a finding in a
-touched path gets no such label, whether or not the branch's own edits
-happen to leave the matched line itself unchanged — ambiguity here defaults
-to treating the finding as this branch's own, never to excusing it (CONV-4),
-the same "no partial exemption to widen" rule the dependency audit applies
-to a manifest edit. When the comparison cannot be made at all — an
-unresolvable trunk, a fork point outside `TRUNK_REF`'s history, a `push` to
-the trunk itself — no finding is attributed to the trunk, and every finding
-still blocks exactly as it always did, which was already correct and stays
-correct.
+own diff touches the path a finding lives in. The touched set is the
+committed three-dot diff `git diff --name-only baseSha...HEAD` **unioned
+with `git diff --name-only HEAD`**, so a path counts as inherited only when
+its content is identical at the fork point, at `HEAD` *and* in the working
+tree. The three-dot diff alone — the comparison `manifestChanged` uses, and
+the right one there — is not sufficient for this leg, because this leg reads
+its findings from the working tree (`readFileSync` over `git ls-files`, so
+it can run from `npm run check` before a commit exists) rather than from
+`HEAD`: a staged or unstaged edit, or a newly added file with no trunk
+history at all, is invisible to `baseSha...HEAD` and would otherwise be
+reported as already on the trunk — naming rotation as the remedy for a
+credential that has never reached `HEAD`, let alone been pushed.
+`manifestChanged` has no such gap because the dependency audit only ever
+runs against a committed `HEAD` in CI. A finding in an untouched path is
+reported as already on the trunk, naming the fork point commit, while still
+exiting 1 exactly as before; a finding in a touched path gets no such label,
+whether or not the branch's own edits happen to leave the matched line
+itself unchanged — ambiguity here defaults to treating the finding as this
+branch's own, never to excusing it (CONV-4), the same "no partial exemption
+to widen" rule the dependency audit applies to a manifest edit. When the
+comparison cannot be made at all — an unresolvable trunk, a fork point
+outside `TRUNK_REF`'s history, a `push` to the trunk itself — no finding is
+attributed to the trunk, and every finding still blocks exactly as it always
+did, which was already correct and stays correct.
 
 ## What it does not cover yet
 
