@@ -213,15 +213,18 @@ jobs:
       # task found that failed on some *other* kind across four months —
       # reports `success`. There is therefore no refusal for this leg to
       # attribute: it cannot refuse a branch for a finding at all today, old
-      # or new, so T4.3.19 changes nothing here. GitHub's own native
+      # or new, so T4.3.19 changed nothing here. GitHub's own native
       # "CodeQL" check (distinct from this job, and not named to match
       # `^scan\b`) does restrict itself to alerts in code the pull request
-      # changed — but the merge gate never reads that check, so what it does
-      # is not load-bearing for SAF-5 as this repository enforces it. That
-      # the required "scan (codeql)" kind is not actually gated by analysis
-      # results at all is a real gap, but a different one from the
-      # attribution question T4.3.19 answers, and fixing it would mean
-      # wiring a new kind of refusal into `checks.ts`, not attributing an
-      # existing one — out of this task's scope, and worth filing on its
-      # own.
+      # changed. T4.3.19 found the merge gate never read that check, so what
+      # it does was not load-bearing for SAF-5 as this repository enforced
+      # it, and named that as a real but different gap, left for its own
+      # task. T4.3.40 is that task: `checks.ts`'s `DEFAULT_CHECK_MAPPING` now
+      # maps `^CodeQL$` to `scan` as a second entry alongside `^scan\b`, and a
+      # kind mapped by more than one entry is satisfied only when every entry
+      # is — so a "CodeQL" run that is pending or never appears blocks `scan`
+      # instead of being outvoted by this job's own "scan (codeql)" passing.
+      # This attributes nothing of its own and needs none: GitHub's own diff
+      # restriction already does what decision 16's attribution does for the
+      # dependency audit, by other means.
       - uses: github/codeql-action/analyze@v4

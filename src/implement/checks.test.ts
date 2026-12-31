@@ -24,7 +24,12 @@ function run(name: string, conclusion: CheckRun['conclusion'] = 'success'): Chec
   return { name, status: 'completed', conclusion, url: '' };
 }
 
-/** Every required kind green, as a starting point to spoil one at a time. */
+/**
+ * Every required kind green, as a starting point to spoil one at a time.
+ * `CodeQL` is GitHub's native check-run (T4.3.40) — a second entry mapped to
+ * `scan` alongside mpgm's own `scan` job, so it has to be present and passing
+ * for `scan` to be satisfied at all.
+ */
 function allGreen(): CheckRun[] {
   return [
     run('build'),
@@ -33,6 +38,7 @@ function allGreen(): CheckRun[] {
     run('test (node 24.x)'),
     run('test (node 26.x)'),
     run('scan'),
+    run('CodeQL'),
   ];
 }
 
@@ -130,6 +136,44 @@ describe('mergeVerdict', () => {
     });
 
     expect(verdict.mergeable).toBe(true);
+  });
+
+  // T4.3.40 completion criterion: GitHub's native `CodeQL` check-run is a
+  // second entry mapped to `scan`, and `scan` is satisfied only when every
+  // entry is — so a `CodeQL` that never reports, or reports late, blocks
+  // `scan` even while mpgm's own `scan` job (and every other required kind)
+  // passed, rather than being outvoted by it.
+  it('blocks scan on a pending CodeQL even while every other check passed', () => {
+    const runs: CheckRun[] = allGreen().map((check) =>
+      check.name === 'CodeQL'
+        ? { ...check, status: 'in_progress', conclusion: null }
+        : check,
+    );
+
+    const verdict = mergeVerdict({ ref: 'abc', runs });
+
+    expect(verdict.mergeable).toBe(false);
+    expect(verdict.summary).toContain('pending: scan');
+  });
+
+  it('blocks scan on a missing CodeQL even while every other check passed', () => {
+    const runs = allGreen().filter((check) => check.name !== 'CodeQL');
+
+    const verdict = mergeVerdict({ ref: 'abc', runs });
+
+    expect(verdict.mergeable).toBe(false);
+    expect(blockingReasons(verdict)).toEqual(['scan: no check reported a result']);
+  });
+
+  it('blocks scan on a failing CodeQL even while every other check passed', () => {
+    const runs = allGreen().map((check) =>
+      check.name === 'CodeQL' ? run('CodeQL', 'failure') : check,
+    );
+
+    const verdict = mergeVerdict({ ref: 'abc', runs });
+
+    expect(verdict.mergeable).toBe(false);
+    expect(verdict.summary).toContain('failing: scan');
   });
 });
 

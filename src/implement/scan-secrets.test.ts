@@ -293,12 +293,40 @@ describe('secret scan', () => {
     // Review round 4 / CONV-3: the refusal must name a fixed cause
     // (`UNRESOLVABLE`) rather than the bare "could not attribute" notice —
     // this is the catch block's own constructed message, which never
-    // interpolates the ref. (The raw `git merge-base` child process still
-    // writes its own "fatal: Not a valid object name" line to inherited
-    // stderr; that is `trunk-ref.mjs`'s shared `git()` helper, unchanged by
-    // this fix and also used unsuppressed by `scripts/audit-drift.mjs`, not
-    // a value this leg's own fallback logs.)
+    // interpolates the ref. The raw `git merge-base` child process also must
+    // not print its own "fatal: Not a valid object name" line carrying that
+    // same ref anywhere in this output — `trunk-ref.mjs`'s shared `git()`
+    // helper pipes rather than inherits the child's stderr (T4.3.40) so that
+    // this assertion is not merely "the fallback's own message is clean"
+    // while the environment-derived ref leaks in beside it regardless.
     expect(result.output).toContain('git could not resolve the trunk');
+    expect(result.output).not.toContain('this-ref-does-not-exist');
+  });
+
+  // T4.3.40 / review round 4 of T4.3.19: `NOT_CONTAINED` is reachable and is
+  // exactly the shape a bypass attempt produces — a candidate that resolves
+  // to a commit on this branch's own history rather than the trunk's — yet
+  // only `HEAD_IS_TRUNK` and `UNRESOLVABLE` were ever asserted. `HEAD~1`
+  // against a feature branch carrying two commits beyond the trunk resolves
+  // `git merge-base` to the branch's own first commit, which `resolveBase`
+  // then rejects for not being contained in `TRUNK_REF`'s history — not
+  // because nothing could be resolved at all.
+  it('fails closed with the not-contained cause when SECRET_SCAN_BASE_REF names a branch commit', () => {
+    const planted = `ghp_${'n'.repeat(36)}`;
+    const repo = newTrunkRepo(
+      { 'README.md': '# fixture\n' },
+      { 'config.ts': `export const token = '${planted}';\n` },
+    );
+
+    const result = scan(repo, { SECRET_SCAN_BASE_REF: 'HEAD~1' });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('config.ts:1');
+    expect(result.output).not.toContain('already on the trunk');
+    expect(result.output).toContain('could not attribute secret-scan findings');
+    expect(result.output).toContain(
+      "fork point is not contained in 'origin/main's history",
+    );
   });
 
   // Review round 1: attribution was computed from `baseSha...HEAD`, a

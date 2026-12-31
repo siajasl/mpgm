@@ -73,6 +73,17 @@ export type CheckMapping = z.infer<typeof checkMappingSchema>;
  * The mapping for a workflow whose jobs are named after the kinds — which is
  * how mpgm's own CI is laid out, and the arrangement worth defaulting to,
  * since it makes the workflow say out loud which obligation each job serves.
+ *
+ * `scan` has two entries (T4.3.40, SAF-5): `scan` itself, mpgm's own job, and
+ * `^CodeQL$`, GitHub's native check-run for the `codeql` job's static
+ * analysis (DESIGN §9 decision 17). `scan (codeql)` — what `^scan\b` already
+ * matches — succeeds or fails on whether the step *ran*, never on what it
+ * found; `CodeQL` is the one GitHub creates from the same job's upload that
+ * fails on a new high-severity alert the pull request's diff introduces. A
+ * kind mapped by more than one entry is satisfied only when every entry is,
+ * so a `CodeQL` that is pending or never appears blocks `scan` instead of
+ * being outvoted by the other entry passing — `mergeVerdict` below is where
+ * that rule lives.
  */
 export const DEFAULT_CHECK_MAPPING: readonly CheckMapping[] = [
   { pattern: '^build\\b', covers: ['build'] },
@@ -80,6 +91,7 @@ export const DEFAULT_CHECK_MAPPING: readonly CheckMapping[] = [
   { pattern: '^typecheck\\b', covers: ['typecheck'] },
   { pattern: '^test\\b', covers: ['test'] },
   { pattern: '^scan\\b', covers: ['scan'] },
+  { pattern: '^CodeQL$', covers: ['scan'] },
 ];
 
 function covers(
@@ -90,6 +102,33 @@ function covers(
   return mapping.some(
     (entry) => entry.covers.includes(kind) && new RegExp(entry.pattern).test(run.name),
   );
+}
+
+/** Runs matching one mapping entry's own pattern. */
+function entryRuns(entry: CheckMapping, runs: readonly CheckRun[]): readonly CheckRun[] {
+  const pattern = new RegExp(entry.pattern);
+  return runs.filter((run) => pattern.test(run.name));
+}
+
+type EntryStatus = 'failing' | 'pending' | 'uncovered' | 'ok';
+
+/**
+ * One mapping entry's own verdict, by the same rule a single-entry kind has
+ * always used: a failing covering run wins over a pending one, which wins
+ * over there being no passing run at all (whether nothing covers the entry,
+ * or everything that does was skipped or neutral — both mean nobody checked).
+ */
+function entryStatus(covering: readonly CheckRun[]): EntryStatus {
+  if (covering.some(failed)) {
+    return 'failing';
+  }
+  if (covering.some(pending)) {
+    return 'pending';
+  }
+  if (covering.some(passed)) {
+    return 'ok';
+  }
+  return 'uncovered';
 }
 
 export function passed(run: CheckRun): boolean {
@@ -152,17 +191,28 @@ export function mergeVerdict(input: MergeVerdictInput): MergeVerdict {
   const kinds = required.map<KindVerdict>((kind) => {
     const covering = input.runs.filter((run) => covers(mapping, run, kind));
     const names = covering.map((run) => run.name);
-    if (covering.some(failed)) {
+    const entries = mapping.filter((entry) => entry.covers.includes(kind));
+    if (entries.length === 0) {
+      // No entry claims this kind at all.
+      return { kind, satisfied: false, problem: 'uncovered', runs: names };
+    }
+    // A kind with one entry behaves exactly as a single covering set always
+    // did; a kind with several (`scan`'s `scan`/`CodeQL` pair, T4.3.40) is
+    // satisfied only when every one of them is — an entry nothing matched
+    // leaves the kind blocked rather than being outvoted by the others.
+    const statuses = entries.map((entry) => entryStatus(entryRuns(entry, input.runs)));
+    if (statuses.includes('failing')) {
       return { kind, satisfied: false, problem: 'failing', runs: names };
     }
-    if (covering.some(pending)) {
+    if (statuses.includes('pending')) {
       return { kind, satisfied: false, problem: 'pending', runs: names };
     }
-    if (covering.some(passed)) {
+    if (statuses.every((status) => status === 'ok')) {
       return { kind, satisfied: true, runs: names };
     }
-    // Nothing covering it produced a result: either no check claims this kind,
-    // or the ones that do were skipped. Both mean nobody checked.
+    // At least one entry had nothing covering it with a passing result —
+    // either no check claims it, or the ones that do were skipped. Both mean
+    // nobody checked that entry.
     return { kind, satisfied: false, problem: 'uncovered', runs: names };
   });
 

@@ -52,9 +52,11 @@ afterEach(() => {
   }
 });
 
-const GREEN: CheckRun[] = (['build', 'lint', 'typecheck', 'test', 'scan'] as const).map(
-  (name) => ({ name, status: 'completed', conclusion: 'success', url: '' }),
-);
+const GREEN: CheckRun[] = (
+  ['build', 'lint', 'typecheck', 'test', 'scan', 'CodeQL'] as const
+)
+  // `CodeQL` is GitHub's native check-run (T4.3.40) — `scan`'s second mapping entry.
+  .map((name) => ({ name, status: 'completed', conclusion: 'success', url: '' }));
 
 function approval(ref: string): ReviewRecord {
   return {

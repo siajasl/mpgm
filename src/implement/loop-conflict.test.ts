@@ -41,6 +41,8 @@ const GREEN: CheckRun[] = [
   { name: 'typecheck', status: 'completed', conclusion: 'success', url: '' },
   { name: 'test (node 24.x)', status: 'completed', conclusion: 'success', url: '' },
   { name: 'scan', status: 'completed', conclusion: 'success', url: '' },
+  // GitHub's native check-run (T4.3.40) — `scan`'s second mapping entry.
+  { name: 'CodeQL', status: 'completed', conclusion: 'success', url: '' },
 ];
 
 const tempDirs: string[] = [];
