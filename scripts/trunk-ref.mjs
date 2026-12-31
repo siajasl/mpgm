@@ -115,15 +115,22 @@ export function isContainedIn(commitSha, ref) {
  *   makes every finding look like "the trunk's", which is not a comparison,
  *   it is the trunk auditing itself. There is no other branch to blame a
  *   finding on, so this run gets nothing.
- * - the fork point is not contained in `trunkRef`'s own history. T4.3.16
+ * - the fork point is not contained in `TRUNK_REF`'s own history. T4.3.16
  *   review round 1's blocker: an override pointing at an earlier commit on
  *   this same branch (`HEAD~1`, say) passed a plain "is the fork point an
  *   ancestor of `headSha`" check trivially, because every commit on this
  *   branch already is one — the check that mattered was never against
  *   `headSha`, it was against the trunk this branch is actually being
  *   compared to, which an override handed to `git merge-base` cannot move.
+ *
+ * `trunkRef` is not a parameter here — review round 4 found one with no
+ * caller (both `scripts/scan-secrets.mjs` and `scripts/audit-drift.mjs`
+ * relied on the default). `TRUNK_REF` must stay the one constant nothing in
+ * a branch's own diff can move (its own doc, above); a parameter re-opens
+ * exactly that as an in-code override while nothing needs it to exist, so
+ * this reads `TRUNK_REF` directly instead.
  */
-export function resolveBase(candidateRef, headSha, trunkRef = TRUNK_REF) {
+export function resolveBase(candidateRef, headSha) {
   let baseSha;
   try {
     baseSha = git(['merge-base', candidateRef, headSha]);
@@ -144,19 +151,19 @@ export function resolveBase(candidateRef, headSha, trunkRef = TRUNK_REF) {
   }
   let contained;
   try {
-    contained = isContainedIn(baseSha, trunkRef);
+    contained = isContainedIn(baseSha, TRUNK_REF);
   } catch (error) {
     throw new TrunkResolutionError(
       TRUNK_RESOLUTION_REASON.UNRESOLVABLE,
       `could not check whether the fork point (${baseSha}) is contained in ` +
-        `'${trunkRef}': ${error.message}`,
+        `'${TRUNK_REF}': ${error.message}`,
     );
   }
   if (!contained) {
     throw new TrunkResolutionError(
       TRUNK_RESOLUTION_REASON.NOT_CONTAINED,
       `the fork point with '${candidateRef}' (${baseSha}) is not contained in ` +
-        `'${trunkRef}'s own history — not a real trunk commit this branch can be ` +
+        `'${TRUNK_REF}'s own history — not a real trunk commit this branch can be ` +
         `compared against, so there is nothing to compare`,
     );
   }
