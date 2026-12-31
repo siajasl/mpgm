@@ -35,8 +35,27 @@ import { execFileSync } from 'node:child_process';
  */
 export const TRUNK_REF = 'origin/main';
 
+/**
+ * `stdio` is explicit rather than left to `execFileSync`'s own default
+ * (T4.3.40, review round 4 of T4.3.19): without it, `execFileSync` inherits
+ * the child's stderr, so a failing `git` call (`fatal: Not a valid object
+ * name <ref>`, say) prints straight to this process's own stderr the moment
+ * it fails — before any caller's `catch` runs, and regardless of which of
+ * `code` or `message` that caller chooses to log afterwards. That defeated
+ * `scripts/scan-secrets.mjs`'s own fallback, which was written to log only
+ * `TRUNK_RESOLUTION_REASON`'s fixed `code` so the environment-derived
+ * `SECRET_SCAN_BASE_REF`/`AUDIT_BASE_REF` candidate never reaches the log —
+ * the candidate reached it anyway, through `git`'s own inherited stderr,
+ * never through the caller's choice of what to print. Piping all three
+ * streams captures it on `error.stderr`/within `error.message` instead,
+ * where a caller already has to decide what is safe to log.
+ */
 export function git(args, options = {}) {
-  return execFileSync('git', args, { encoding: 'utf8', ...options }).trim();
+  return execFileSync('git', args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    ...options,
+  }).trim();
 }
 
 /**

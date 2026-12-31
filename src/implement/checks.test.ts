@@ -24,7 +24,12 @@ function run(name: string, conclusion: CheckRun['conclusion'] = 'success'): Chec
   return { name, status: 'completed', conclusion, url: '' };
 }
 
-/** Every required kind green, as a starting point to spoil one at a time. */
+/**
+ * Every required kind green, as a starting point to spoil one at a time.
+ * `CodeQL` is GitHub's native check-run (T4.3.40) — a second entry mapped to
+ * `scan` alongside mpgm's own `scan` job, so it has to be present and passing
+ * for `scan` to be satisfied at all.
+ */
 function allGreen(): CheckRun[] {
   return [
     run('build'),
@@ -33,6 +38,7 @@ function allGreen(): CheckRun[] {
     run('test (node 24.x)'),
     run('test (node 26.x)'),
     run('scan'),
+    run('CodeQL'),
   ];
 }
 
@@ -61,9 +67,13 @@ describe('mergeVerdict', () => {
   });
 
   it('blocks the merge when a required check never ran', () => {
+    // Neither of scan's two entries (T4.3.40) has anything covering it, so
+    // this is true silence — nothing to name as having passed instead.
     const verdict = mergeVerdict({
       ref: 'abc',
-      runs: allGreen().filter((check) => check.name !== 'scan'),
+      runs: allGreen().filter(
+        (check) => check.name !== 'scan' && check.name !== 'CodeQL',
+      ),
     });
 
     expect(verdict.mergeable).toBe(false);
@@ -78,7 +88,9 @@ describe('mergeVerdict', () => {
   });
 
   it('does not accept a skipped check as a pass', () => {
-    // SAF-5: a scan that was skipped is not a scan.
+    // SAF-5: a scan that was skipped is not a scan. CodeQL still passes, so
+    // the reason has to name the entry that was skipped rather than claim
+    // nothing reported at all (T4.3.40 review round 1).
     const runs = allGreen().map((check) =>
       check.name === 'scan' ? run('scan', 'skipped') : check,
     );
@@ -86,7 +98,7 @@ describe('mergeVerdict', () => {
     const verdict = mergeVerdict({ ref: 'abc', runs });
 
     expect(verdict.mergeable).toBe(false);
-    expect(blockingReasons(verdict)).toEqual(['scan: no check reported a result']);
+    expect(blockingReasons(verdict)).toEqual(['scan: scan did not pass (CodeQL passed)']);
   });
 
   it('waits for a check that is still running', () => {
@@ -130,6 +142,49 @@ describe('mergeVerdict', () => {
     });
 
     expect(verdict.mergeable).toBe(true);
+  });
+
+  // T4.3.40 completion criterion: GitHub's native `CodeQL` check-run is a
+  // second entry mapped to `scan`, and `scan` is satisfied only when every
+  // entry is — so a `CodeQL` that never reports, or reports late, blocks
+  // `scan` even while mpgm's own `scan` job (and every other required kind)
+  // passed, rather than being outvoted by it.
+  it('blocks scan on a pending CodeQL even while every other check passed', () => {
+    const runs: CheckRun[] = allGreen().map((check) =>
+      check.name === 'CodeQL'
+        ? { ...check, status: 'in_progress', conclusion: null }
+        : check,
+    );
+
+    const verdict = mergeVerdict({ ref: 'abc', runs });
+
+    expect(verdict.mergeable).toBe(false);
+    expect(verdict.summary).toContain('pending: scan');
+  });
+
+  it('blocks scan on a missing CodeQL even while every other check passed', () => {
+    const runs = allGreen().filter((check) => check.name !== 'CodeQL');
+
+    const verdict = mergeVerdict({ ref: 'abc', runs });
+
+    expect(verdict.mergeable).toBe(false);
+    // `scan` and `scan (codeql)` did pass — the reason must say so rather than
+    // claim nothing reported at all, and must name the pattern CodeQL never
+    // matched (T4.3.40 review round 1).
+    expect(blockingReasons(verdict)).toEqual([
+      "scan: no check matched '^CodeQL$' (scan passed)",
+    ]);
+  });
+
+  it('blocks scan on a failing CodeQL even while every other check passed', () => {
+    const runs = allGreen().map((check) =>
+      check.name === 'CodeQL' ? run('CodeQL', 'failure') : check,
+    );
+
+    const verdict = mergeVerdict({ ref: 'abc', runs });
+
+    expect(verdict.mergeable).toBe(false);
+    expect(verdict.summary).toContain('failing: scan');
   });
 });
 

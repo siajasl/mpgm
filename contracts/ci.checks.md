@@ -67,19 +67,35 @@ names cover which kinds. mpgm's own workflow names its jobs after the kinds, so
 the default mapping applies; a project with one job that does everything maps
 that one name to all five.
 
-A kind is satisfied when at least one covering run passed and none failed.
-Everything else blocks:
+A kind mapped by exactly one entry is satisfied when at least one run covering
+that entry passed and none failed. `scan` is mapped by two (T4.3.40): `^scan\b`
+(mpgm's own `scan` job) and `^CodeQL$` (GitHub's own native check-run for
+static analysis, §9 decision 17). A kind with more than one entry is satisfied
+only when *every* entry is — an entry nothing matched leaves the kind blocked
+rather than being outvoted by the others passing, which is what a `CodeQL`
+that is pending or never appears needs: without this, the loop could read
+`scan` and `scan (codeql)` green and merge before `CodeQL` ever reported, or
+without it ever reporting at all. Everything else blocks:
 
 | Situation | Verdict |
 |---|---|
-| Covering run failed, cancelled, timed out, went stale, or needs action | blocked — `failing` |
-| Covering run still queued or running | blocked — `pending` |
-| No run covers the kind | blocked — `uncovered` |
-| Covering runs all `skipped` or `neutral` | blocked — `uncovered`: a skipped scan is not a scan |
+| A covering run on some entry failed, cancelled, timed out, went stale, or needs action | blocked — `failing` |
+| A covering run on some entry still queued or running | blocked — `pending` |
+| Some entry has no run covering it | blocked — `uncovered` |
+| An entry's covering runs are all `skipped` or `neutral` | blocked — `uncovered`: a skipped scan is not a scan |
 | A failing run that covers no required kind | blocked: it is red, and a gate that merges past red checks is decorative |
 
 **Absence is not success.** The dangerous version of this component is the one
 that merges because it found nothing wrong.
+
+`blockingReasons` names which entry is the problem rather than reporting the
+kind as unseen when it is not: `scan` and `scan (codeql)` passing while
+`CodeQL` never matched anything reads as `scan: no check matched '^CodeQL$'
+(scan passed)`, not as "no check reported a result" — the latter would be
+false, since runs covering `scan`'s other entry did report, and an operator
+or a repair session told that would look at the wrong thing. The unqualified
+"no check reported a result" is kept only for true silence: no entry of the
+kind has any passing run to name instead.
 
 ## Failing closed
 
@@ -205,14 +221,34 @@ supposed: alert #6 (`js/unnecessary-use-of-cat`,
 every one of the 26 CI runs across four months that failed on some *other*
 kind in the same period. GitHub's own native `CodeQL` check — a different
 check-run than `scan (codeql)`, not named to match `^scan\b` — does restrict
-itself to alerts the pull request's own diff introduces, but the merge gate
-here never reads it, so that restriction is not load-bearing for SAF-5 as
-this repository enforces it. There is therefore nothing for this leg to
-attribute: an un-attributed refusal is a refusal that happens, and this one
-does not. That the required kind is not actually gated by analysis results
-is a real gap against SAF-5, but it is a different gap than drift
-attribution — closing it means wiring a new refusal into `checks.ts`, not
-attributing an existing one — and is out of this task's scope.
+itself to alerts the pull request's own diff introduces; at the time this was
+written the merge gate here never read it, so that restriction was not
+load-bearing for SAF-5 as this repository enforced it, and there was
+therefore nothing for this leg to attribute. That the required kind was not
+actually gated by analysis results was named as a real gap against SAF-5, a
+different gap than drift attribution, and left for its own task.
+
+**T4.3.40 closes that gap rather than leaving it filed.** `^CodeQL$` is now a
+second `DEFAULT_CHECK_MAPPING` entry covering `scan`, alongside `^scan\b`
+(`checks.ts`), and a kind mapped by more than one entry is satisfied only when
+every entry is (see above) — so the native check this section found the merge
+gate never read is now one it waits for, and a `CodeQL` that is pending or
+never appears blocks `scan` instead of being outvoted by `scan (codeql)` and
+`scan` itself passing. This attributes nothing and needs no attribution of its
+own, unlike secret scanning below: GitHub's own check already restricts
+itself to alerts the pull request's diff introduces, which is exactly what
+decision 16's attribution gives the dependency audit by other means, so
+wiring the native check in reads an answer GitHub already computes rather
+than reimplementing it. It also closes nothing for an alert already on the
+trunk — `scan (codeql)` does not fail on one (confirmed above, unchanged by
+this), and `CodeQL` by the same GitHub restriction does not either, so alert
+#6 needs no attribution of its own and this leaves none open against it.
+The severity at which `CodeQL` fails — today, a new high-severity alert —
+is a setting in this repository's GitHub code-scanning configuration, not a
+value this repository's files hold: nothing in `checks.ts`, `ci.yml` or this
+contract sets or reads it, so the floor is not reviewable from a diff and
+raising or lowering it leaves no trace here for this document to describe
+beyond naming where it lives.
 
 **Secret scanning is the opposite shape, and keeps blocking on purpose.**
 `scripts/scan-secrets.mjs` walks `git ls-files` — every tracked file, not a

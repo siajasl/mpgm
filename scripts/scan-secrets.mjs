@@ -145,7 +145,13 @@ function touchedPaths(baseSha) {
  * fallback once already. A fixed code lets the caller print a cause without
  * printing anything that came from the environment, the same way
  * `scripts/audit-drift.mjs`'s refusal names its cause, just not by
- * interpolating one.
+ * interpolating one. That guarantee covers this function's own output only;
+ * it held regardless of what `git()` itself did with the failing `git`
+ * process's stderr underneath it, which is why `trunk-ref.mjs`'s `git()`
+ * pipes rather than inherits it (T4.3.40) — a caller logging `code` instead
+ * of `message` was defeated by the candidate ref reaching the real log
+ * through the child process directly, never through this function's own
+ * choice of what to print.
  */
 function resolveInheritedPaths() {
   try {

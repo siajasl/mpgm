@@ -477,6 +477,8 @@ export type {
   CheckKind,
   CheckMapping,
   CheckRun,
+  EntryStatus,
+  EntryVerdict,
   KindProblem,
   KindVerdict,
   MergeVerdict,

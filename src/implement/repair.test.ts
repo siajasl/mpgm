@@ -23,6 +23,8 @@ const GREEN: CheckRun[] = [
   check('typecheck', 'success'),
   check('test (node 24.x)', 'success'),
   check('scan', 'success'),
+  // GitHub's native check-run (T4.3.40) — `scan`'s second mapping entry.
+  check('CodeQL', 'success'),
 ];
 
 function withFailure(name: string): CheckRun[] {
