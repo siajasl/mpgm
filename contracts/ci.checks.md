@@ -238,10 +238,22 @@ identical `TRUNK_REF`/`resolveBase`/`isContainedIn` machinery and a second
 hand-written copy is a second place review has to re-derive why
 `AUDIT_BASE_REF=HEAD~1` is not a bypass — and checks whether the branch's
 own diff touches the path a finding lives in. The touched set is the
-committed three-dot diff `git diff --name-only baseSha...HEAD` **unioned
-with `git diff --name-only HEAD`**, so a path counts as inherited only when
-its content is identical at the fork point, at `HEAD` *and* in the working
-tree. The three-dot diff alone — the comparison `manifestChanged` uses, and
+committed three-dot diff `git diff --name-only -z --relative
+baseSha...HEAD` **unioned with `git diff --name-only -z --relative HEAD`**,
+so a path counts as inherited only when its content is identical at the
+fork point, at `HEAD` *and* in the working tree. Both diffs run with `-z`
+and are split on NUL, the same way `git ls-files -z` already is, rather than
+on newline: without it, git quotes a path containing a non-ASCII byte under
+the default `core.quotePath=true`, which never equals the raw path
+`ls-files -z` reports for the same file, so a credential this branch itself
+just added in such a path was labelled as already on the trunk (review
+round 4). `--relative` keeps both at the same cwd-relative convention
+`ls-files` already uses, rather than `--name-only`'s own repository-root
+convention, which would otherwise mismatch were this ever run from a
+subdirectory (it is not, today — both `npm run scan:secrets` and `ci.yml`
+invoke it at the repository root, so this closes a gap rather than fixing
+an observed failure). The three-dot diff alone — the comparison
+`manifestChanged` uses, and
 the right one there — is not sufficient for this leg, because this leg reads
 its findings from the working tree (`readFileSync` over `git ls-files`, so
 it can run from `npm run check` before a commit exists) rather than from

@@ -328,6 +328,29 @@ describe('secret scan', () => {
     expect(result.output).not.toContain('already on the trunk');
   });
 
+  // Review round 4: `touchedPaths` compared raw paths from `git ls-files -z`
+  // against `git diff --name-only` output, which git quotes for a non-ASCII
+  // path under the default `core.quotePath=true` (`"caf\303\251.ts"` rather
+  // than `café.ts`). The two never matched for such a path, so a credential
+  // the branch itself just added in it was reported as untouched — labelled
+  // as already on the trunk, naming rotation as the remedy for a credential
+  // this branch authored. Fails against the code the fix replaces, which
+  // prints the trunk label for this path.
+  it('does not attribute a credential in a non-ASCII-named file the branch itself added to the trunk', () => {
+    const planted = `ghp_${'m'.repeat(36)}`;
+    const repo = newTrunkRepo(
+      { 'README.md': '# fixture\n' },
+      { 'café.ts': `export const token = '${planted}';\n` },
+    );
+
+    const result = scan(repo);
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('café.ts:1');
+    expect(result.output).toContain('compared against the trunk fork point');
+    expect(result.output).not.toContain('already on the trunk');
+  });
+
   // Review round 2: the "could not attribute" notice qualifies the findings
   // it is printed beside, so it belongs with them. Resolved eagerly and
   // printed at resolve time, it fired on every run where the comparison is

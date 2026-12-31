@@ -85,14 +85,35 @@ const MERGE_BASE_CANDIDATE = process.env.SECRET_SCAN_BASE_REF ?? TRUNK_REF;
  * checked that — when it is absent from both sets, which is the only
  * condition under which a finding there can honestly be said to predate
  * this branch.
+ *
+ * Both diffs run with `-z` and are split on `\0`, not `\n` (review round 4):
+ * without `-z`, git quotes a path containing a non-ASCII byte under the
+ * default `core.quotePath=true` (`"caf\303\251.ts"`, say), which never equals
+ * the raw UTF-8 path `ls-files -z` hands `main()` below for the same file —
+ * a finding there would compare as "untouched" and get attributed to the
+ * trunk regardless of which branch actually added it, naming rotation as
+ * the remedy for a credential this branch itself just committed. `-z` does
+ * not quote, the same reason `main()`'s own `ls-files -z` call does not.
+ * `--relative` keeps the output relative to the current working directory,
+ * matching `ls-files`'s own cwd-relative, cwd-scoped default (both are
+ * invoked with no explicit `cwd`): without it, `--name-only` reports paths
+ * relative to the repository root regardless of where this process runs,
+ * which would compare root-relative diff paths against cwd-relative
+ * `ls-files` paths — silently wrong rather than merely unmatched — were this
+ * ever invoked from a subdirectory. `npm run scan:secrets` and `ci.yml` both
+ * invoke it at the repository root, where the two already coincide, so this
+ * closes a gap rather than fixing an observed failure.
  */
 function touchedPaths(baseSha) {
-  const committed = git(['diff', '--name-only', `${baseSha}...HEAD`]);
-  const uncommitted = git(['diff', '--name-only', 'HEAD']);
+  const diffArgs = (ref) => ['diff', '--name-only', '-z', '--relative', ref];
+  const committed = execFileSync('git', diffArgs(`${baseSha}...HEAD`), {
+    encoding: 'utf8',
+  });
+  const uncommitted = execFileSync('git', diffArgs('HEAD'), { encoding: 'utf8' });
   const paths = new Set();
   for (const diff of [committed, uncommitted]) {
-    if (diff !== '') {
-      for (const path of diff.split('\n')) {
+    for (const path of diff.split('\0')) {
+      if (path !== '') {
         paths.add(path);
       }
     }
