@@ -67,9 +67,13 @@ describe('mergeVerdict', () => {
   });
 
   it('blocks the merge when a required check never ran', () => {
+    // Neither of scan's two entries (T4.3.40) has anything covering it, so
+    // this is true silence — nothing to name as having passed instead.
     const verdict = mergeVerdict({
       ref: 'abc',
-      runs: allGreen().filter((check) => check.name !== 'scan'),
+      runs: allGreen().filter(
+        (check) => check.name !== 'scan' && check.name !== 'CodeQL',
+      ),
     });
 
     expect(verdict.mergeable).toBe(false);
@@ -84,7 +88,9 @@ describe('mergeVerdict', () => {
   });
 
   it('does not accept a skipped check as a pass', () => {
-    // SAF-5: a scan that was skipped is not a scan.
+    // SAF-5: a scan that was skipped is not a scan. CodeQL still passes, so
+    // the reason has to name the entry that was skipped rather than claim
+    // nothing reported at all (T4.3.40 review round 1).
     const runs = allGreen().map((check) =>
       check.name === 'scan' ? run('scan', 'skipped') : check,
     );
@@ -92,7 +98,7 @@ describe('mergeVerdict', () => {
     const verdict = mergeVerdict({ ref: 'abc', runs });
 
     expect(verdict.mergeable).toBe(false);
-    expect(blockingReasons(verdict)).toEqual(['scan: no check reported a result']);
+    expect(blockingReasons(verdict)).toEqual(['scan: scan did not pass (CodeQL passed)']);
   });
 
   it('waits for a check that is still running', () => {
@@ -162,7 +168,12 @@ describe('mergeVerdict', () => {
     const verdict = mergeVerdict({ ref: 'abc', runs });
 
     expect(verdict.mergeable).toBe(false);
-    expect(blockingReasons(verdict)).toEqual(['scan: no check reported a result']);
+    // `scan` and `scan (codeql)` did pass — the reason must say so rather than
+    // claim nothing reported at all, and must name the pattern CodeQL never
+    // matched (T4.3.40 review round 1).
+    expect(blockingReasons(verdict)).toEqual([
+      "scan: no check matched '^CodeQL$' (scan passed)",
+    ]);
   });
 
   it('blocks scan on a failing CodeQL even while every other check passed', () => {

@@ -88,6 +88,15 @@ without it ever reporting at all. Everything else blocks:
 **Absence is not success.** The dangerous version of this component is the one
 that merges because it found nothing wrong.
 
+`blockingReasons` names which entry is the problem rather than reporting the
+kind as unseen when it is not: `scan` and `scan (codeql)` passing while
+`CodeQL` never matched anything reads as `scan: no check matched '^CodeQL$'
+(scan passed)`, not as "no check reported a result" — the latter would be
+false, since runs covering `scan`'s other entry did report, and an operator
+or a repair session told that would look at the wrong thing. The unqualified
+"no check reported a result" is kept only for true silence: no entry of the
+kind has any passing run to name instead.
+
 ## Failing closed
 
 The GitHub provider maps a status it does not recognise to "no result yet", and
@@ -234,6 +243,12 @@ than reimplementing it. It also closes nothing for an alert already on the
 trunk — `scan (codeql)` does not fail on one (confirmed above, unchanged by
 this), and `CodeQL` by the same GitHub restriction does not either, so alert
 #6 needs no attribution of its own and this leaves none open against it.
+The severity at which `CodeQL` fails — today, a new high-severity alert —
+is a setting in this repository's GitHub code-scanning configuration, not a
+value this repository's files hold: nothing in `checks.ts`, `ci.yml` or this
+contract sets or reads it, so the floor is not reviewable from a diff and
+raising or lowering it leaves no trace here for this document to describe
+beyond naming where it lives.
 
 **Secret scanning is the opposite shape, and keeps blocking on purpose.**
 `scripts/scan-secrets.mjs` walks `git ls-files` — every tracked file, not a

@@ -110,7 +110,7 @@ function entryRuns(entry: CheckMapping, runs: readonly CheckRun[]): readonly Che
   return runs.filter((run) => pattern.test(run.name));
 }
 
-type EntryStatus = 'failing' | 'pending' | 'uncovered' | 'ok';
+export type EntryStatus = 'failing' | 'pending' | 'uncovered' | 'ok';
 
 /**
  * One mapping entry's own verdict, by the same rule a single-entry kind has
@@ -152,12 +152,28 @@ export function pending(run: CheckRun): boolean {
 /** Why a required kind is not satisfied. */
 export type KindProblem = 'failing' | 'pending' | 'uncovered';
 
+/**
+ * One mapping entry's own verdict for a kind, kept on the `KindVerdict` so a
+ * report can say *which* entry is the problem (T4.3.40 review round 1): a
+ * kind's `runs` alone cannot tell "`CodeQL` never matched anything" apart
+ * from "`CodeQL` matched and passed", once another entry of the same kind
+ * also has runs in that list.
+ */
+export interface EntryVerdict {
+  readonly pattern: string;
+  readonly status: EntryStatus;
+  /** Runs that matched this entry's own pattern, whatever they concluded. */
+  readonly runs: readonly string[];
+}
+
 export interface KindVerdict {
   readonly kind: CheckKind;
   readonly satisfied: boolean;
   readonly problem?: KindProblem;
   /** The runs consulted, so a report can name them. */
   readonly runs: readonly string[];
+  /** This kind's mapping entries, each with its own verdict (T4.3.40). */
+  readonly entries: readonly EntryVerdict[];
 }
 
 export interface MergeVerdict {
@@ -191,29 +207,37 @@ export function mergeVerdict(input: MergeVerdictInput): MergeVerdict {
   const kinds = required.map<KindVerdict>((kind) => {
     const covering = input.runs.filter((run) => covers(mapping, run, kind));
     const names = covering.map((run) => run.name);
-    const entries = mapping.filter((entry) => entry.covers.includes(kind));
-    if (entries.length === 0) {
+    const mappingEntries = mapping.filter((entry) => entry.covers.includes(kind));
+    if (mappingEntries.length === 0) {
       // No entry claims this kind at all.
-      return { kind, satisfied: false, problem: 'uncovered', runs: names };
+      return { kind, satisfied: false, problem: 'uncovered', runs: names, entries: [] };
     }
+    const entries: EntryVerdict[] = mappingEntries.map((entry) => {
+      const entryCovering = entryRuns(entry, input.runs);
+      return {
+        pattern: entry.pattern,
+        status: entryStatus(entryCovering),
+        runs: entryCovering.map((run) => run.name),
+      };
+    });
     // A kind with one entry behaves exactly as a single covering set always
     // did; a kind with several (`scan`'s `scan`/`CodeQL` pair, T4.3.40) is
     // satisfied only when every one of them is — an entry nothing matched
     // leaves the kind blocked rather than being outvoted by the others.
-    const statuses = entries.map((entry) => entryStatus(entryRuns(entry, input.runs)));
+    const statuses = entries.map((entry) => entry.status);
     if (statuses.includes('failing')) {
-      return { kind, satisfied: false, problem: 'failing', runs: names };
+      return { kind, satisfied: false, problem: 'failing', runs: names, entries };
     }
     if (statuses.includes('pending')) {
-      return { kind, satisfied: false, problem: 'pending', runs: names };
+      return { kind, satisfied: false, problem: 'pending', runs: names, entries };
     }
     if (statuses.every((status) => status === 'ok')) {
-      return { kind, satisfied: true, runs: names };
+      return { kind, satisfied: true, runs: names, entries };
     }
     // At least one entry had nothing covering it with a passing result —
     // either no check claims it, or the ones that do were skipped. Both mean
     // nobody checked that entry.
-    return { kind, satisfied: false, problem: 'uncovered', runs: names };
+    return { kind, satisfied: false, problem: 'uncovered', runs: names, entries };
   });
 
   const unsatisfied = kinds.filter((verdict) => !verdict.satisfied);
@@ -257,13 +281,42 @@ function summarize(
   return parts.join('; ');
 }
 
+/**
+ * Describe an `uncovered` kind that still has a passing entry alongside the
+ * one that is not (`scan`'s `scan`/`CodeQL` pair, T4.3.40). `kind.runs`
+ * alone cannot be trusted here — it is every run matching *any* entry of the
+ * kind, so a message built only from it reads as total silence even while
+ * another entry's runs passed (review round 1 caught this reading `scan` and
+ * `scan (codeql)` passed while `CodeQL` was absent as "no check reported a
+ * result", which is false: a run covering `scan`'s other entry had passed).
+ * Naming the entry that is not ok, and the runs that did pass on the other
+ * entry, keeps the message true of what CI actually reported.
+ */
+function describeUncovered(kind: KindVerdict): string {
+  const ok = kind.entries.filter((entry) => entry.status === 'ok');
+  const bad = kind.entries.filter((entry) => entry.status !== 'ok');
+  if (ok.length === 0 || bad.length === 0) {
+    // Either nothing at all passed for this kind, or (single-entry kinds,
+    // and the no-mapping-entry-at-all case) there is only one entry to name
+    // — the original, unqualified message is already accurate.
+    return `${kind.kind}: no check reported a result`;
+  }
+  const badDescriptions = bad.map((entry) =>
+    entry.runs.length > 0
+      ? `${entry.runs.join(', ')} did not pass`
+      : `no check matched '${entry.pattern}'`,
+  );
+  const passed = ok.flatMap((entry) => entry.runs);
+  return `${kind.kind}: ${badDescriptions.join('; ')} (${passed.join(', ')} passed)`;
+}
+
 /** Reasons a merge was refused, one line each, for the log and the operator. */
 export function blockingReasons(verdict: MergeVerdict): string[] {
   const reasons = verdict.kinds
     .filter((kind) => !kind.satisfied)
     .map((kind) =>
       kind.problem === 'uncovered'
-        ? `${kind.kind}: no check reported a result`
+        ? describeUncovered(kind)
         : `${kind.kind}: ${String(kind.problem)}${kind.runs.length > 0 ? ` (${kind.runs.join(', ')})` : ''}`,
     );
   for (const name of verdict.failing) {
