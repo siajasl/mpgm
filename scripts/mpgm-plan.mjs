@@ -3592,6 +3592,64 @@ export const MPGM_PLAN = {
               dependsOn: [],
               tracesTo: ['HIL-3', 'OBS-3'],
             },
+            {
+              id: 'T4.3.40',
+              title:
+                'The merge gate never reads a CodeQL alert, so a change ' +
+                'adding a high-severity finding merges with every required ' +
+                'kind green',
+              completionCriteria: [
+                'The required `scan` kind is gated by static-analysis ' +
+                  'results, not only by the analysis step running. Today ' +
+                  "`DEFAULT_CHECK_MAPPING`'s `^scan\\b` " +
+                  '(src/implement/checks.ts) matches the `scan (codeql)` job, ' +
+                  'whose `analyze` step never fails on an alert, and does not ' +
+                  "match GitHub's native `CodeQL` check-run, which does. " +
+                  'Observed, not supposed: on 559a69a (T4.3.19, PR #214) ' +
+                  '`CodeQL` failed with one new high-severity ' +
+                  '`js/clear-text-logging` alert at ' +
+                  'scripts/scan-secrets.mjs:102 while every required kind ' +
+                  'passed, so the loop would have merged it had review ' +
+                  'approved; alert #6 has been open on `refs/heads/main` ' +
+                  'since 2026-08-24 with `scan (codeql)` green throughout. ' +
+                  'DESIGN §9 decision 17 and contracts/ci.checks.md name this ' +
+                  'gap and leave it for its own task; review round 4 of ' +
+                  'T4.3.19 (seq 29843, b31ed6f) asked for it to be filed. ' +
+                  'Which mechanism closes it -- mapping the native check into ' +
+                  '`scan`, failing the job on new alerts at or above a floor, ' +
+                  'or another -- is an operator decision recorded in DESIGN, ' +
+                  'and an alert already on the trunk is attributed the way ' +
+                  'decision 16 attributes an inherited advisory rather than ' +
+                  'refusing every branch.',
+                'The `NOT_CONTAINED` cause in ' +
+                  '`describeTrunkResolutionFailure` ' +
+                  '(scripts/scan-secrets.mjs) is tested. It is reachable -- ' +
+                  '`SECRET_SCAN_BASE_REF=HEAD~1` makes the fork point a ' +
+                  'branch commit that `resolveBase` rejects -- and it is the ' +
+                  'case a bypass attempt produces, yet only `HEAD_IS_TRUNK` ' +
+                  'and `UNRESOLVABLE` are asserted. A test runs the scanner ' +
+                  'with that override against a two-commit feature fixture ' +
+                  "and asserts exit 1, no 'already on the trunk' label, and " +
+                  'the not-contained cause. Found by review round 4 of ' +
+                  'T4.3.19.',
+                'The environment-derived ref reaches the log through ' +
+                  'neither the script nor git. `git()` in ' +
+                  'scripts/trunk-ref.mjs calls `execFileSync` without a ' +
+                  "`stdio` option, so git's own stderr (for example `fatal: " +
+                  'Not a valid object name <ref>`) is inherited and prints ' +
+                  'the candidate ref the fallback was written not to ' +
+                  "interpolate, while `TRUNK_RESOLUTION_REASON`'s doc claims " +
+                  "the opposite. Either that call path captures git's stderr, " +
+                  "or the doc says the guarantee covers only the script's own " +
+                  'output. Found by review round 4 of T4.3.19.',
+                'It must not weaken what T4.3.19 holds: secret scanning ' +
+                  'still blocks every finding unconditionally; absence of a ' +
+                  'check is still not success; a check that fails, is ' +
+                  'pending, was skipped or was never configured still blocks.',
+              ],
+              dependsOn: [],
+              tracesTo: ['SAF-5', 'IMP-2'],
+            },
           ],
         },
       ],
