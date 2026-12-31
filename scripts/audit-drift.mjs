@@ -14,6 +14,10 @@ import {
   parseNpmAuditAdvisories,
   trunkFixedReasons,
 } from '../dist/implement/audit-drift.js';
+// T4.3.19: the fork-point resolution this script pioneered (TRUNK_REF, git(),
+// isContainedIn, resolveBase) is shared with scripts/scan-secrets.mjs rather
+// than copied — see trunk-ref.mjs's own module doc.
+import { TRUNK_REF, git, resolveBase } from './trunk-ref.mjs';
 
 /**
  * The `scan` job's dependency audit (SAF-5, T4.3.16).
@@ -103,12 +107,6 @@ import {
 // cannot raise it past `high` — see the module doc above.
 const MIN_SEVERITY = clampSeverityCeiling(process.env.AUDIT_MIN_SEVERITY ?? 'high');
 
-// The one ref this script treats as ground truth for "the trunk" — a
-// constant, never read from `process.env`, because the only thing able to
-// set an environment variable here is `.github/workflows/ci.yml`, itself
-// part of the branch under review's own diff. See the module doc above.
-const TRUNK_REF = 'origin/main';
-
 // The candidate `resolveBase` hands to `git merge-base` below. Unlike
 // `TRUNK_REF`, this one *is* overridable, because it grants no exemption by
 // itself — `resolveBase` still requires whatever it resolves to be
@@ -116,85 +114,6 @@ const TRUNK_REF = 'origin/main';
 // test suite can point it at a throwaway repo's own trunk branch; no
 // legitimate workflow sets `AUDIT_BASE_REF` at all.
 const MERGE_BASE_CANDIDATE = process.env.AUDIT_BASE_REF ?? TRUNK_REF;
-
-function git(args, options = {}) {
-  return execFileSync('git', args, { encoding: 'utf8', ...options }).trim();
-}
-
-/**
- * Whether `commitSha` is reachable from `ref`'s history — an ancestor of it,
- * or the same commit (git's own `--is-ancestor` already treats the two
- * refs resolving to the same commit as true, which is exactly what is
- * wanted here: an ordinary PR cut right at the trunk's current tip has a
- * fork point that *is* that tip, not merely an ancestor of it).
- */
-function isContainedIn(commitSha, ref) {
-  try {
-    execFileSync('git', ['merge-base', '--is-ancestor', commitSha, ref], {
-      stdio: 'ignore',
-    });
-    return true;
-  } catch (error) {
-    // `--is-ancestor` exits 1 for a plain "no" — not a failure of the
-    // command. Anything else (e.g. a ref `merge-base` cannot even look up)
-    // is a real error and must propagate, so the caller's fail-closed catch
-    // treats it the same as any other unreadable-trunk condition.
-    if (error.status === 1) {
-      return false;
-    }
-    throw error;
-  }
-}
-
-/**
- * Resolves the fork point between `candidateRef` and `HEAD`, and decides
- * whether comparing against it can grant any exemption at all (T4.3.16
- * review, two rounds).
- *
- * The fork point is derived with `git merge-base`, not a direct
- * `rev-parse` of `candidateRef` followed by an ancestor check against
- * `HEAD`: `merge-base` always finds the real common ancestor of the two,
- * however far `TRUNK_REF` has advanced since this branch was cut, rather
- * than throwing the moment a stale ref fails a direct ancestor check
- * (second round's major finding — the trunk moves constantly in this
- * project's own loop, and an inherited advisory must not start blocking
- * again merely because something unrelated landed on `main` first).
- *
- * Two cases refuse eligibility even though every git call here succeeds
- * (CONV-4):
- *
- * - the fork point is `HEAD` itself. Every `push: branches: [main]` run of
- *   `ci.yml` is exactly this (`origin/main` *is* `HEAD` there), and so is
- *   `AUDIT_BASE_REF=HEAD`: auditing a commit against itself makes every
- *   advisory look like "the trunk's", which is not a comparison, it is the
- *   trunk auditing itself. There is no other branch to blame a finding on,
- *   so this run gets no exemption.
- * - the fork point is not contained in `TRUNK_REF`'s own history. First
- *   round's blocker: `AUDIT_BASE_REF` pointing at an earlier commit on this
- *   same branch (`HEAD~1`, say) passed a plain "is the fork point an
- *   ancestor of `HEAD`" check trivially, because every commit on this
- *   branch already is one — the check that mattered was never against
- *   `HEAD`, it was against the trunk this branch is actually being
- *   compared to, which `AUDIT_BASE_REF` cannot move.
- */
-function resolveBase(candidateRef, headSha) {
-  const baseSha = git(['merge-base', candidateRef, headSha]);
-  if (baseSha === headSha) {
-    throw new Error(
-      `'${candidateRef}' resolves to HEAD itself (${headSha}) — there is ` +
-        `no other branch to blame a finding on, so this run is the trunk, not a ` +
-        `branch reviewed against it`,
-    );
-  }
-  if (!isContainedIn(baseSha, TRUNK_REF)) {
-    throw new Error(
-      `the fork point with '${candidateRef}' (${baseSha}) is not contained in ` +
-        `'${TRUNK_REF}'s own history — not a real trunk commit this branch can be ` +
-        `compared against, so there is nothing to compare`,
-    );
-  }
-  return baseSha;
-}
 
 /** `npm audit --json`'s stdout, however the command itself exited. */
 function npmAuditJson(cwd, extraArgs = []) {
