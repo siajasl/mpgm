@@ -274,4 +274,42 @@ describe('secret scan', () => {
     expect(result.output).not.toContain('already on the trunk');
     expect(result.output).toContain('could not attribute secret-scan findings');
   });
+
+  // Review round 1: attribution was computed from `baseSha...HEAD`, a
+  // commit-to-commit diff, while the findings themselves are read from the
+  // working tree (`readFileSync` over `git ls-files`). A file staged but
+  // never committed — which has never existed on the trunk at all — passed
+  // that diff unchanged and was reported as "already on the trunk", naming
+  // rotation as the remedy for a credential that has never even reached
+  // `HEAD`, let alone been pushed. Fails against the code the fix replaces,
+  // which attributes this to the trunk.
+  it('does not attribute a credential in a staged, uncommitted file to the trunk', () => {
+    const planted = `ghp_${'j'.repeat(36)}`;
+    const repo = newTrunkRepo({ 'README.md': '# fixture\n' });
+    writeFileSync(join(repo, 'newfile.ts'), `export const token = '${planted}';\n`);
+    execFileSync('git', ['add', '--all'], { cwd: repo, env: fixtureGitEnv() });
+
+    const result = scan(repo);
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('newfile.ts:1');
+    expect(result.output).not.toContain('already on the trunk');
+  });
+
+  // Same bug, the unstaged-edit shape: a trunk file modified in the working
+  // tree, with the edit never even `git add`ed. `baseSha...HEAD` sees no
+  // difference at all for this path, so the pre-fix code attributed it to
+  // the trunk even though the planted credential only exists in the dirty
+  // working copy. Fails against the code the fix replaces.
+  it('does not attribute a credential added by an unstaged edit to the trunk', () => {
+    const planted = `ghp_${'k'.repeat(36)}`;
+    const repo = newTrunkRepo({ 'legacy.ts': 'export const clean = true;\n' });
+    writeFileSync(join(repo, 'legacy.ts'), `export const token = '${planted}';\n`);
+
+    const result = scan(repo);
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('legacy.ts:1');
+    expect(result.output).not.toContain('already on the trunk');
+  });
 });

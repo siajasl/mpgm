@@ -66,18 +66,38 @@ const ALLOW = 'mpgm-secret-scan: allow';
 const MERGE_BASE_CANDIDATE = process.env.SECRET_SCAN_BASE_REF ?? TRUNK_REF;
 
 /**
- * The set of paths this branch's own diff touches, relative to `baseSha` —
- * `git diff --name-only baseSha...HEAD`, the same three-dot comparison
- * `scripts/audit-drift.mjs`'s `manifestChanged` uses: the branch's own
- * changes against the merge base, not against whatever `TRUNK_REF` has
- * advanced to since. A path absent from this set has identical content at
- * `HEAD` and at `baseSha` — a real, `TRUNK_REF`-contained trunk commit,
- * `resolveBase` already checked that — so a finding there predates this
- * branch regardless of what the trunk's live tip looks like now.
+ * The set of paths this branch's own diff touches, relative to `baseSha`.
+ *
+ * This leg scans the working tree (`readFileSync`, below), not `HEAD` — the
+ * whole point of running it from `npm run check`/`check:fast` before a
+ * commit exists at all — so "touched" has to mean the same thing: unlike
+ * `scripts/audit-drift.mjs`'s `manifestChanged`, which only ever runs
+ * against a committed `HEAD` in CI, a single three-dot `baseSha...HEAD` diff
+ * here answers "what does the committed branch touch" and silently leaves
+ * out "what does the dirty tree touch" — a staged or unstaged edit, or a
+ * newly staged file with no trunk history at all, would then read as
+ * identical to `baseSha` and get attributed to the trunk, which is false:
+ * nothing about it has ever reached `HEAD`, let alone the trunk. Unioning in
+ * `git diff --name-only HEAD` (which, unlike a three-dot diff, reads the
+ * working tree and the index, not just commits) closes that gap: a path
+ * only has identical content at `HEAD` and at `baseSha` *and* in the working
+ * tree — a real, `TRUNK_REF`-contained trunk commit, `resolveBase` already
+ * checked that — when it is absent from both sets, which is the only
+ * condition under which a finding there can honestly be said to predate
+ * this branch.
  */
 function touchedPaths(baseSha) {
-  const diff = git(['diff', '--name-only', `${baseSha}...HEAD`]);
-  return new Set(diff === '' ? [] : diff.split('\n'));
+  const committed = git(['diff', '--name-only', `${baseSha}...HEAD`]);
+  const uncommitted = git(['diff', '--name-only', 'HEAD']);
+  const paths = new Set();
+  for (const diff of [committed, uncommitted]) {
+    if (diff !== '') {
+      for (const path of diff.split('\n')) {
+        paths.add(path);
+      }
+    }
+  }
+  return paths;
 }
 
 /**
