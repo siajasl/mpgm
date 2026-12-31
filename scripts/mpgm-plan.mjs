@@ -3595,32 +3595,49 @@ export const MPGM_PLAN = {
             {
               id: 'T4.3.40',
               title:
-                'The merge gate never reads a CodeQL alert, so a change ' +
-                'adding a high-severity finding merges with every required ' +
-                'kind green',
+                "The merge gate does not wait for GitHub's CodeQL check, so " +
+                'a change adding a high-severity alert can merge before ' +
+                'that check reports or when it never appears',
               completionCriteria: [
-                'The required `scan` kind is gated by static-analysis ' +
-                  'results, not only by the analysis step running. Today ' +
-                  "`DEFAULT_CHECK_MAPPING`'s `^scan\\b` " +
-                  '(src/implement/checks.ts) matches the `scan (codeql)` job, ' +
-                  'whose `analyze` step never fails on an alert, and does not ' +
-                  "match GitHub's native `CodeQL` check-run, which does. " +
-                  'Observed, not supposed: on 559a69a (T4.3.19, PR #214) ' +
-                  '`CodeQL` failed with one new high-severity ' +
-                  '`js/clear-text-logging` alert at ' +
-                  'scripts/scan-secrets.mjs:102 while every required kind ' +
-                  'passed, so the loop would have merged it had review ' +
-                  'approved; alert #6 has been open on `refs/heads/main` ' +
-                  'since 2026-08-24 with `scan (codeql)` green throughout. ' +
-                  'DESIGN §9 decision 17 and contracts/ci.checks.md name this ' +
-                  'gap and leave it for its own task; review round 4 of ' +
-                  'T4.3.19 (seq 29843, b31ed6f) asked for it to be filed. ' +
-                  'Which mechanism closes it -- mapping the native check into ' +
-                  '`scan`, failing the job on new alerts at or above a floor, ' +
-                  'or another -- is an operator decision recorded in DESIGN, ' +
-                  'and an alert already on the trunk is attributed the way ' +
-                  'decision 16 attributes an inherited advisory rather than ' +
-                  'refusing every branch.',
+                "GitHub's native `CodeQL` check-run is mapped into the " +
+                  "required `scan` kind (`{ pattern: '^CodeQL$', covers: " +
+                  "['scan'] }` in `DEFAULT_CHECK_MAPPING`, " +
+                  'src/implement/checks.ts), and a kind with more than one ' +
+                  'mapping entry is satisfied only when every one of its ' +
+                  'entries is matched by a check-run that passed: an entry no ' +
+                  'check-run matched leaves its kind `uncovered`, so a ' +
+                  '`CodeQL` that never appears blocks instead of being ' +
+                  'outvoted by `scan` and `scan (codeql)` passing. Kinds with ' +
+                  'a single entry behave exactly as before. Today a ' +
+                  'completed, failing `CodeQL` already blocks, through the ' +
+                  'rule that any failing check-run blocks whether mapped or ' +
+                  'not (`mergeVerdict`); what does not block is a `CodeQL` ' +
+                  'that is pending or absent, because an unmapped check is ' +
+                  'not waited for, and GitHub creates it only once `scan ' +
+                  '(codeql)` uploads its results, so the loop can read every ' +
+                  'required kind green before it exists. Observed: on 559a69a ' +
+                  '(T4.3.19, PR #214) `CodeQL` failed with one new ' +
+                  'high-severity `js/clear-text-logging` alert at ' +
+                  'scripts/scan-secrets.mjs:102; it was created at 12:35:13Z ' +
+                  'and `test` ran until 12:36:56Z, so a faster test job would ' +
+                  'have let a poll merge it (the loop never polled that ' +
+                  'head). `scan (codeql)` itself never fails on an alert: ' +
+                  'alert #6 has been open on `refs/heads/main` since ' +
+                  '2026-08-24 with that job green throughout. An alert ' +
+                  'already on the trunk needs no attribution of its own, ' +
+                  'unlike decision 16: the native check fails only on new ' +
+                  'alerts in code the pull request changes, so alert #6 does ' +
+                  'not fail it. The severity floor at which it fails lives in ' +
+                  "the repository's GitHub code-scanning settings, not in " +
+                  'repository files, and contracts/ci.checks.md says so. The ' +
+                  'operator chose this mechanism on 2026-12-31 over failing ' +
+                  'the `codeql` job on new alerts, which would re-implement ' +
+                  "both GitHub's diff restriction and decision 16's " +
+                  "attribution; DESIGN §9 decision 17's statement that the " +
+                  'native check is not what the merge gate reads is corrected ' +
+                  'to match. A test asserts that a pending `CodeQL` and a ' +
+                  'missing `CodeQL` each leave `scan` blocking while every ' +
+                  'other check passes, and that a failing one still blocks.',
                 'The `NOT_CONTAINED` cause in ' +
                   '`describeTrunkResolutionFailure` ' +
                   '(scripts/scan-secrets.mjs) is tested. It is reachable -- ' +
